@@ -9,6 +9,7 @@ module.exports = {
         'fix', // Bug fix
         'docs', // Documentation changes
         'chore', // Refactoring, tooling, miscellaneous, etc.
+        'wip', // Explicit unfinished checkpoints required by the recovery protocol.
       ],
     ],
   },

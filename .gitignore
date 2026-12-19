@@ -112,3 +112,24 @@ android/android-build.log
 # screenshot inventories). Live in the dev-team repo and are sometimes
 # synced into the worktree for local reference; never committed here.
 workflows/
+
+# Local Android/Vulkan experiments and diagnostics
+*.apk
+*.aab
+*.gguf
+build-log.txt
+adb-logcat*.txt
+/build-logs/
+vulkan-pipeline-cache*
+pipeline-cache*.bin
+*.vkcache
+*.pipeline_cache
+ggml-vulkan*.cache
+
+# Additional local signing credentials (keep the existing debug keystore)
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.token

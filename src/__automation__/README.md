@@ -56,6 +56,53 @@ Two independent guardrails enforce the contract:
 
 ## Adding a new adapter
 
+### Isolated Vulkan reported-error probe
+
+`pocketpal://e2e/vulkan-recovery` is an exact argument-free route for the
+Android isolated debug packages only. The local account-free variant is
+`com.pocketpalai.vulkan.probe`: build with `E2E_BUILD=true`,
+`rnllamaVulkan=true`, `rnllamaVulkanLocalProbe=true`,
+`reactNativeArchitectures=arm64-v8a` and exact `assembleVulkanProbeDebug`.
+Use `scripts/android-vulkan/build-experiment.ps1 -Variant recovery` to prepare
+its synthetic demo JSON in its own flavor source set. No Firebase login or
+live project is required. The regular `com.pocketpalai.e2e` / `assembleE2eDebug`
+path remains available when its real Firebase config is supplied.
+The Vulkan Gradle guard rejects mismatched environment, package targets,
+release tasks and ABI. The normal Vulkan build uses
+`E2E_BUILD=false` and `assembleVulkanDebug`. No dependency versions change.
+
+Place the verified `PocketPal-Gemma3-4B-Q4_K_M-882e8d2d.gguf` fixture in the
+probe app's private `DocumentDirectoryPath` (`files/` via `run-as`). The runner requires its pinned SHA256,
+an idle store and no existing loaded model. With the phone free and the
+ordinary app's model released, launch the approved E2E APK, then send the
+deep link through `adb shell am start -a android.intent.action.VIEW -d
+pocketpal://e2e/vulkan-recovery -n
+com.pocketpalai.vulkan.probe/com.pocketpal.MainActivity`. The local flavor
+uses the existing exported activity explicitly; it does not inherit the online
+E2E flavor's intent filter. Read only
+`files/vulkan-recovery-result.json` through `adb shell run-as`.
+
+The result labels a synthetic reported error injected after real GPU tokens,
+then checks normal recovery and real CPU tokens. It does not inject a driver
+fault or prove native fatal-error propagation. On a 180-second timeout it
+retains ownership until native work settles; do not interpret timeout as
+permission to free an active context or start another probe. Duplicate starts
+are rejected until cleanup and report writing settle. Generated text is never
+included in the technical report. The new `VULKAN_RECOVERY_PROBE` marker is
+registered in the existing production CI bundle gate and checked in both
+ordinary and E2E artifacts by `scripts/android-vulkan/verify-apk.ps1`.
+
+The local probe variant has no INTERNET permission and loads the embedded
+bundle with developer-server support off. Its mock Firebase namespace is
+`demo-pocketpal-vulkan`; it exercises local inference, not Firebase services.
+Root Firebase config and App Check code remain unchanged. The mock-config
+approach follows the official Firebase Android codelab's
+[`mock-google-services.json`](https://github.com/firebase/codelab-friendlychat-android/blob/master/mock-google-services.json).
+The plugin's package matching remains enabled. Verify INTERNET absence and
+the test marker in the actual APK before installation.
+
+### Other adapters
+
 1. Create `src/__automation__/adapters/FooAdapter.tsx` — a functional
    component that renders a hidden, accessibility-tree-friendly surface
    (see `MemoryAdapter.tsx` as reference). Hidden adapters are appropriate

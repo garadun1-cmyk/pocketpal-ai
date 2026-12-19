@@ -3,12 +3,50 @@ apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "org.jetbrains.kotlin.kapt"
 apply plugin: "com.facebook.react"
 
+def vulkanExperiment = (project.findProperty('rnllamaVulkan') ?: 'false').toString() == 'true'
+def localVulkanProbe = (project.findProperty('rnllamaVulkanLocalProbe') ?: 'false').toString() == 'true'
+def precisionUnitCheck = (project.findProperty('rnllamaVulkanPrecisionUnitTest') ?: 'false').toString() == 'true'
+def cooperativeMatrixProbe = (project.findProperty('rnllamaVulkanCooperativeMatrix') ?: 'false').toString() == 'true'
+if (localVulkanProbe && (!vulkanExperiment || System.getenv('E2E_BUILD') != 'true')) {
+    throw new GradleException('Local Vulkan probe requires rnllamaVulkan=true and E2E_BUILD=true')
+}
+if (precisionUnitCheck && !localVulkanProbe) {
+    throw new GradleException('Precision unit checks require the isolated local Vulkan probe')
+}
+if (cooperativeMatrixProbe && (!localVulkanProbe || precisionUnitCheck)) {
+    throw new GradleException('Cooperative matrix requires the isolated Vulkan Probe assemble')
+}
+if (vulkanExperiment) {
+    def requestedTasks = gradle.startParameter.taskNames
+    def recoveryProbeBuild = System.getenv('E2E_BUILD') == 'true'
+    def allowedTask = localVulkanProbe ? (precisionUnitCheck ? 'testVulkanProbeDebugUnitTest' : 'assembleVulkanProbeDebug') : (recoveryProbeBuild ? 'assembleE2eDebug' : 'assembleVulkanDebug')
+    if (!requestedTasks || requestedTasks.any { it.tokenize(':').last() != allowedTask }) {
+        throw new GradleException("rnllamaVulkan requires ${allowedTask}; E2E_BUILD=true is only allowed with the isolated E2E debug target")
+    }
+    if (project.findProperty('reactNativeArchitectures')?.toString() != 'arm64-v8a') {
+        throw new GradleException('Vulkan experiment requires -PreactNativeArchitectures=arm64-v8a')
+    }
+}
+
 // Add the Google Services plugin dependency
 // This is used exclusively for sending benchmarks (with user consent) to Hugging Face Spaces via Firebase.
 // Firebase is used for App Check functionality, allowing unauthenticated users to submit their benchmark data securely.
 apply plugin: "com.google.gms.google-services"
 
 apply from: "../../node_modules/react-native-config/android/dotenv.gradle"
+
+// At project evaluation Gradle includes task-specific CLI options in taskNames.
+// Keep the task guard strict and select the fixed test class in the task itself.
+if (precisionUnitCheck) {
+    tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { testTask ->
+        if (testTask.name == 'testVulkanProbeDebugUnitTest') {
+            testTask.filter {
+                includeTestsMatching 'com.pocketpal.VulkanPrecisionProbeTest'
+                failOnNoMatchingTests = true
+            }
+        }
+    }
+}
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -92,8 +130,19 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 159
         versionName "1.22.1"
+        buildConfigField "boolean", "EXPERIMENTAL_VULKAN", vulkanExperiment.toString()
+        buildConfigField "boolean", "EXPERIMENTAL_VULKAN_COOPMAT", cooperativeMatrixProbe.toString()
+        externalNativeBuild {
+            cmake {
+                arguments "-DPOCKETPAL_VULKAN_DIAGNOSTICS=${vulkanExperiment ? 'ON' : 'OFF'}"
+            }
+        }
         ndk {
-            abiFilters "arm64-v8a", "x86_64"
+            if (vulkanExperiment) {
+                abiFilters "arm64-v8a"
+            } else {
+                abiFilters "arm64-v8a", "x86_64"
+            }
         }
     }
     externalNativeBuild {
@@ -131,7 +180,7 @@ android {
             // RN dev menu + Metro-served JS. Mirrors BuildConfig.DEBUG but
             // is independent of `debuggable`, so `releaseE2e` (which sets
             // debuggable=true for `adb run-as`) can still pin to false.
-            buildConfigField "boolean", "USE_DEV_SUPPORT", "true"
+            buildConfigField "boolean", "USE_DEV_SUPPORT", localVulkanProbe ? "false" : "true"
         }
         release {
             // Caution! In production, you need to generate your own keystore file.
@@ -172,6 +221,18 @@ android {
 
     flavorDimensions "distribution"
     productFlavors {
+        if (localVulkanProbe) {
+            vulkanProbe {
+                dimension "distribution"
+                applicationIdSuffix ".vulkan.probe"
+            }
+        }
+        if (vulkanExperiment) {
+            vulkan {
+                dimension "distribution"
+                applicationIdSuffix ".vulkan"
+            }
+        }
         prod {
             dimension "distribution"
             // applicationId stays as defaultConfig: com.pocketpalai
@@ -194,6 +255,9 @@ android {
     variantFilter { variant ->
         def flavors = variant.flavors*.name
         def buildType = variant.buildType.name
+        if ((flavors.contains('vulkan') || flavors.contains('vulkanProbe')) && buildType != 'debug') {
+            setIgnore(true)
+        }
         if (flavors.contains('e2e') && buildType == 'release') {
             setIgnore(true)
         }

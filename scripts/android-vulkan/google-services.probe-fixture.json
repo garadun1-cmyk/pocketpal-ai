@@ -1,0 +1,22 @@
+{
+  "_fixture": "Synthetic demo namespace for the offline Vulkan probe only; no Firebase account, credentials or live resources.",
+  "project_info": {
+    "project_number": "1234567890158",
+    "project_id": "demo-pocketpal-vulkan",
+    "storage_bucket": "demo-pocketpal-vulkan.appspot.com"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1234567890158:android:0000000000000000000000",
+        "android_client_info": {
+          "package_name": "com.pocketpalai.vulkan.probe"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [{"current_key": "AIzaSy000000000000000000000000000000000"}],
+      "services": {}
+    }
+  ],
+  "configuration_version": "1"
+}

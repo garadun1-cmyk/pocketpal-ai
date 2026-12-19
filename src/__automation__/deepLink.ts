@@ -24,6 +24,7 @@ import type {DeepLinkParams} from '../services/DeepLinkService';
 import {ROUTES} from '../utils/navigationConstants';
 import {isBenchmarkRunnerUrl, parseBenchmarkAutostart} from './benchmarkRoute';
 import {isPlusFeatureUrl} from './plusFeatureRoute';
+import {isVulkanRecoveryUrl} from './vulkanRecoveryRoute';
 
 interface NavigationLike {
   navigate: (route: string, params?: Record<string, unknown>) => void;
@@ -34,6 +35,11 @@ export async function dispatchAutomationDeepLink(
   params: DeepLinkParams,
   navigation?: NavigationLike,
 ): Promise<boolean> {
+  if (isVulkanRecoveryUrl(params.url)) {
+    const {runVulkanRecoveryProbe} = require('./vulkanRecovery');
+    await runVulkanRecoveryProbe();
+    return true;
+  }
   if (params.host === 'memory' && params.queryParams?.cmd) {
     const {
       takeMemorySnapshot,

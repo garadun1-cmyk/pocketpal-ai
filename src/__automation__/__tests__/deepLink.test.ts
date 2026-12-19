@@ -10,6 +10,9 @@ import {
 jest.mock('../fakeStore', () => ({
   fakeStore: {run: jest.fn().mockResolvedValue('{}')},
 }));
+jest.mock('../vulkanRecovery', () => ({
+  runVulkanRecoveryProbe: jest.fn().mockResolvedValue(true),
+}));
 
 jest.mock('../../utils/memoryProfile', () => ({
   takeMemorySnapshot: jest.fn().mockResolvedValue(undefined),
@@ -29,6 +32,32 @@ const makeParams = (overrides: Partial<DeepLinkParams>): DeepLinkParams => ({
 describe('dispatchAutomationDeepLink', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('runs the exact Vulkan recovery command without navigation', async () => {
+    const {runVulkanRecoveryProbe} = require('../vulkanRecovery');
+    const navigate = jest.fn();
+    expect(
+      await dispatchAutomationDeepLink(
+        makeParams({url: 'pocketpal://e2e/vulkan-recovery', host: 'e2e'}),
+        {navigate},
+      ),
+    ).toBe(true);
+    expect(runVulkanRecoveryProbe).toHaveBeenCalledTimes(1);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('does not run a recovery route with extra arguments', async () => {
+    const {runVulkanRecoveryProbe} = require('../vulkanRecovery');
+    expect(
+      await dispatchAutomationDeepLink(
+        makeParams({
+          url: 'pocketpal://e2e/vulkan-recovery?path=/other',
+          host: 'e2e',
+        }),
+      ),
+    ).toBe(false);
+    expect(runVulkanRecoveryProbe).not.toHaveBeenCalled();
   });
 
   it('runs a FakeStore command for host=iap', async () => {

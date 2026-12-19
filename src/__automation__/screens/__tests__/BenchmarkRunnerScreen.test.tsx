@@ -1,5 +1,6 @@
 import React from 'react';
 import {Platform} from 'react-native';
+import RNDeviceInfo from 'react-native-device-info';
 import {act} from 'react-test-renderer';
 
 import {fireEvent, render, waitFor} from '../../../../jest/test-utils';
@@ -72,7 +73,12 @@ const {
 
 // Re-grab the llama.rn mocks so tests can drive the native log stream and
 // assert the initLlama payload.
-const {initLlama, addNativeLogListener, toggleNativeLog} = require('llama.rn');
+const {
+  initLlama,
+  getBackendDevicesInfo,
+  addNativeLogListener,
+  toggleNativeLog,
+} = require('llama.rn');
 
 const {acquireKeepAwake} = require('../../../utils/keepAwake');
 
@@ -251,6 +257,34 @@ describe('BenchmarkRunnerScreen', () => {
   });
 
   describe('autostart', () => {
+    it('absorbs a secondary failure from malformed rejection and permits a manual retry', async () => {
+      useRoute.mockReturnValue({
+        key: 'bench',
+        name: 'BenchmarkRunner',
+        params: {autostart: true},
+      });
+      // Native/custom loaders may reject without an Error object. The outer
+      // autostart promise guard must contain a secondary error in onRun's
+      // message handler and its finally must release the single-flight latch.
+      const loader = jest
+        .fn()
+        .mockRejectedValueOnce(null)
+        .mockResolvedValue(VALID_CONFIG);
+      const runner = jest.fn().mockResolvedValue(undefined);
+      const {getByTestId} = render(
+        <BenchmarkRunnerScreen __runner={runner} __loadConfig={loader} />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(loader).toHaveBeenCalledTimes(1);
+      expect(runner).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.press(getByTestId('bench-run-button'));
+      });
+      expect(loader).toHaveBeenCalledTimes(2);
+      expect(runner).toHaveBeenCalledTimes(1);
+    });
     // Helper: configure useRoute to return params {autostart: <value>}. The
     // production read path is `route.params.autostart` — this mirrors what
     // the two deep-link delivery sites set via parseBenchmarkAutostart.
@@ -363,6 +397,7 @@ describe('BenchmarkRunnerScreen', () => {
     beforeEach(() => {
       setStatus.mockClear();
       setLastCell.mockClear();
+      getBackendDevicesInfo.mockReset().mockResolvedValue([]);
       // Default: a downloaded model exists for the variant filename. The
       // runner reads `models` to resolve the variant; everything else is
       // shaped via the local `cellParams` literal handed to `initLlama`.
@@ -435,6 +470,532 @@ describe('BenchmarkRunnerScreen', () => {
     // -------------------------------------------------------------------------
     // Lifecycle: enterBenchmarkMode / exitBenchmarkMode owns native context
     // -------------------------------------------------------------------------
+
+    describe('optional synthetic output sanity', () => {
+      const config: BenchConfig = {
+        ...VALID_CONFIG,
+        backends: ['cpu'],
+        context_params: {n_ctx: 4096},
+        sanity: {
+          prompt: 'Synthetic arithmetic fixture',
+          expected: '4',
+          min_prompt_tokens: 512,
+        },
+      };
+      let context: ReturnType<typeof makeMockContext> & {
+        gpu: boolean;
+        getFormattedChat: jest.Mock;
+        tokenize: jest.Mock;
+        completion: jest.Mock;
+      };
+
+      beforeEach(() => {
+        context = {
+          ...makeMockContext(),
+          gpu: false,
+          getFormattedChat: jest
+            .fn()
+            .mockResolvedValue({prompt: 'formatted fixture'}),
+          tokenize: jest.fn().mockResolvedValue({tokens: Array(512).fill(1)}),
+          completion: jest
+            .fn()
+            .mockResolvedValue({text: '4', tokens_predicted: 1}),
+        };
+        initLlama.mockResolvedValue(context);
+      });
+
+      it('formats a long-enough fixture, completes greedily and records native CPU evidence', async () => {
+        await runMatrix(config, setStatus, setLastCell);
+        expect(context.getFormattedChat).toHaveBeenCalledWith(
+          [{role: 'user', content: config.sanity!.prompt}],
+          undefined,
+          {jinja: true},
+        );
+        expect(context.tokenize).toHaveBeenCalledWith('formatted fixture');
+        expect(context.completion).toHaveBeenCalledWith({
+          messages: [{role: 'user', content: config.sanity!.prompt}],
+          jinja: true,
+          n_predict: 16,
+          temperature: 0,
+          seed: 42,
+        });
+        expect(lastWrittenReport().runs[0]).toMatchObject({
+          status: 'ok',
+          native_gpu_enabled: false,
+          sanity_result: {
+            passed: true,
+            text: '4',
+            expected: '4',
+            prompt_tokens: 512,
+            generated_tokens: 1,
+          },
+        });
+        expect(context.release).toHaveBeenCalledTimes(1);
+      });
+
+      it('records native GPU evidence and accepts only a final punctuation variation', async () => {
+        stubOpenCLLogs();
+        context.gpu = true;
+        context.completion.mockResolvedValue({
+          text: ' 4.\n',
+          tokens_predicted: 2,
+        });
+        await runMatrix(
+          {
+            ...config,
+            backends: ['gpu'],
+            sanity: {...config.sanity!, max_tokens: 4},
+          },
+          setStatus,
+          setLastCell,
+        );
+        expect(lastWrittenReport().runs[0]).toMatchObject({
+          status: 'ok',
+          native_gpu_enabled: true,
+          sanity_result: {passed: true},
+        });
+        expect(context.completion.mock.calls[0][0].n_predict).toBe(4);
+      });
+
+      it('does not execute optional completion for legacy configs', async () => {
+        await runMatrix({...config, sanity: undefined}, setStatus, setLastCell);
+        expect(context.getFormattedChat).not.toHaveBeenCalled();
+        expect(context.completion).not.toHaveBeenCalled();
+        expect(lastWrittenReport().runs[0].sanity_result).toBeUndefined();
+      });
+
+      it.each(['5', '', '4 plus unrelated words', 'x'.repeat(1000)])(
+        'rejects incorrect output and retains bounded evidence: %s',
+        async text => {
+          context.completion.mockResolvedValue({text, tokens_predicted: 1});
+          await runMatrix(config, setStatus, setLastCell);
+          const row = lastWrittenReport().runs[0];
+          expect(row).toMatchObject({
+            status: 'failed',
+            pp_avg: null,
+            tg_avg: null,
+            error: 'sanity-output-mismatch',
+            sanity_result: {passed: false},
+          });
+          expect(row.sanity_result.text.length).toBeLessThanOrEqual(500);
+          expect(context.release).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it.each([0, -1, NaN, Infinity, 17])(
+        'rejects invalid generated count %s',
+        async count => {
+          context.completion.mockResolvedValue({
+            text: '4',
+            tokens_predicted: count,
+          });
+          await runMatrix(config, setStatus, setLastCell);
+          expect(lastWrittenReport().runs[0]).toMatchObject({
+            status: 'failed',
+            sanity_result: {passed: false},
+          });
+          expect(context.release).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it.each([0, 511, 4090])(
+        'rejects unsafe/short formatted token budget %i before completion',
+        async count => {
+          context.tokenize.mockResolvedValue({tokens: Array(count).fill(1)});
+          await runMatrix(config, setStatus, setLastCell);
+          expect(lastWrittenReport().runs[0]).toMatchObject({
+            status: 'failed',
+            error: 'sanity-prompt-token-budget',
+          });
+          expect(context.completion).not.toHaveBeenCalled();
+          expect(context.release).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it.each(['getFormattedChat', 'tokenize', 'completion'] as const)(
+        'releases context after %s rejects',
+        async phase => {
+          context[phase].mockRejectedValue(new Error('synthetic failure'));
+          await runMatrix(config, setStatus, setLastCell);
+          expect(lastWrittenReport().runs[0]).toMatchObject({
+            status: 'failed',
+            error: 'synthetic failure',
+          });
+          expect(context.release).toHaveBeenCalledTimes(1);
+          expect(modelStore.exitBenchmarkMode).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it.each(
+        [
+          null,
+          [],
+          true,
+          {prompt: '', expected: '4'},
+          {prompt: 7, expected: '4'},
+          {prompt: 'x', expected: ''},
+          {prompt: 'x', expected: 4},
+          {prompt: 'x'.repeat(4097), expected: '4'},
+          {prompt: 'x', expected: '4'.repeat(65)},
+          {prompt: 'x', expected: '4', max_tokens: 0},
+          {prompt: 'x', expected: '4', max_tokens: 65},
+          {prompt: 'x', expected: '4', max_tokens: 1.5},
+          {prompt: 'x', expected: '4', max_tokens: '16'},
+          {prompt: 'x', expected: '4', min_prompt_tokens: -1},
+          {prompt: 'x', expected: '4', min_prompt_tokens: 4097},
+        ].map(sanity => ({sanity})),
+      )(
+        'rejects malformed sanity before native ownership: %j',
+        async ({sanity}) => {
+          await expect(
+            runMatrix({...config, sanity} as any, setStatus, setLastCell),
+          ).rejects.toThrow('invalid-sanity-config');
+          expect(modelStore.enterBenchmarkMode).not.toHaveBeenCalled();
+          expect(initLlama).not.toHaveBeenCalled();
+        },
+      );
+    });
+
+    describe('offline Vulkan layer screen', () => {
+      const config: BenchConfig = {
+        ...VALID_CONFIG,
+        backends: ['cpu', 'vulkan'],
+        require_preseeded: true,
+        context_params: {
+          n_ctx: 4096,
+          n_batch: 256,
+          n_ubatch: 128,
+          n_threads: 8,
+        },
+        vulkan_gpu_layers: [8, 16, 24, 32, -2],
+        settings_axes: [{name: 'flash_attn_type', values: ['off']}],
+      };
+
+      function vulkanContext(logs?: string[], release?: jest.Mock) {
+        getBackendDevicesInfo.mockResolvedValue([
+          {backend: 'OpenCL', deviceName: 'GPUOpenCL', type: 'gpu'},
+          {backend: 'Vulkan', deviceName: 'Vulkan0', type: 'igpu'},
+        ]);
+        let listener: (level: string, text: string) => void;
+        addNativeLogListener.mockImplementation((cb: typeof listener) => {
+          listener = cb;
+          return {remove: jest.fn()};
+        });
+        initLlama.mockImplementation((params: {n_gpu_layers: number}) => {
+          const layers = params.n_gpu_layers;
+          for (const line of logs ??
+            (layers === 0
+              ? ['load_tensors: CPU model buffer size = 100.00 MiB']
+              : [
+                  'load_tensors: Vulkan0 model buffer size = 100.00 MiB',
+                  `load_tensors: offloaded ${layers === -2 ? 35 : layers}/35 layers to GPU`,
+                ])) {
+            listener('I', line);
+          }
+          return Promise.resolve(makeMockContext({release}));
+        });
+      }
+
+      it('runs one CPU reference and five exact Vulkan cells without store/settings writes', async () => {
+        vulkanContext();
+        await runMatrix(config, setStatus, setLastCell);
+        const report = lastWrittenReport();
+        expect(report.outcome).toBe('complete');
+        expect(report.preseeded).toBe(true);
+        expect(report.runs).toHaveLength(6);
+        expect(
+          new Set(report.runs.map((r: any) => r.settings_fingerprint)).size,
+        ).toBe(6);
+        expect(report.runs.map((r: any) => r.status)).toEqual(
+          Array(6).fill('ok'),
+        );
+        expect(report.runs.map((r: any) => r.effective_backend)).toEqual([
+          'cpu',
+          'cpu+vulkan-partial',
+          'cpu+vulkan-partial',
+          'cpu+vulkan-partial',
+          'cpu+vulkan-partial',
+          'vulkan',
+        ]);
+        expect(
+          initLlama.mock.calls.map(([p]: any[]) => p.n_gpu_layers),
+        ).toEqual([0, 8, 16, 24, 32, -2]);
+        for (const [params] of initLlama.mock.calls) {
+          expect(params).toMatchObject({
+            ...config.context_params,
+            flash_attn_type: 'off',
+            cache_type_k: 'f16',
+            cache_type_v: 'f16',
+          });
+          expect(params.devices).toEqual([
+            params.n_gpu_layers === 0 ? 'CPU' : 'Vulkan0',
+          ]);
+        }
+        expect(
+          report.runs.slice(1).map((r: any) => r.requested_gpu_layers),
+        ).toEqual(config.vulkan_gpu_layers);
+        expect(modelStore.initContext).not.toHaveBeenCalled();
+        expect(modelStore.setDevices).not.toHaveBeenCalled();
+        expect(modelStore.downloadHFModel).not.toHaveBeenCalled();
+      });
+
+      it('defaults an explicit Vulkan backend to All and rejects wrong layer evidence', async () => {
+        vulkanContext(['load_tensors: Vulkan0 model buffer size = 100 MiB']);
+        await runMatrix(
+          {...VALID_CONFIG, backends: ['vulkan']},
+          setStatus,
+          setLastCell,
+        );
+        expect(initLlama.mock.calls[0][0].n_gpu_layers).toBe(-2);
+        expect(lastWrittenReport().runs[0]).toMatchObject({
+          status: 'failed',
+          error: 'vulkan-layer-mismatch',
+        });
+      });
+
+      it('never records CPU fallback as Vulkan performance', async () => {
+        vulkanContext(['load_tensors: CPU model buffer size = 100 MiB']);
+        await runMatrix(
+          {...config, backends: ['vulkan']},
+          setStatus,
+          setLastCell,
+        );
+        expect(
+          lastWrittenReport().runs.every((r: any) => r.status === 'failed'),
+        ).toBe(true);
+        expect(lastWrittenReport().runs[0].error).toBe(
+          'backend-mismatch:vulkan:cpu',
+        );
+      });
+
+      it('rejects incorrect actual layer counts before benchmarking', async () => {
+        vulkanContext([
+          'load_tensors: Vulkan0 model buffer size = 100 MiB',
+          'load_tensors: offloaded 16/35 layers to GPU',
+        ]);
+        await runMatrix(
+          {...config, backends: ['vulkan'], vulkan_gpu_layers: [8]},
+          setStatus,
+          setLastCell,
+        );
+        expect(lastWrittenReport().runs[0]).toMatchObject({
+          status: 'failed',
+          error: 'vulkan-layer-mismatch',
+        });
+      });
+
+      it.each([NaN, Infinity, 0, -1])(
+        'does not save invalid benchmark speed %s as success',
+        async speed => {
+          initLlama.mockResolvedValue(
+            makeMockContext({
+              bench: jest.fn().mockResolvedValue({speedPp: speed, speedTg: 4}),
+            }),
+          );
+          await runMatrix(
+            {...config, backends: ['cpu']},
+            setStatus,
+            setLastCell,
+          );
+          expect(lastWrittenReport().runs[0]).toMatchObject({
+            status: 'failed',
+            pp_avg: null,
+            tg_avg: null,
+          });
+        },
+      );
+
+      it('retains the largest sampled process memory during benchmark work', async () => {
+        jest.useFakeTimers();
+        const used = jest.mocked(RNDeviceInfo.getUsedMemory);
+        used.mockResolvedValueOnce(8 * 1024 * 1024);
+        used.mockResolvedValueOnce(12 * 1024 * 1024);
+        used.mockResolvedValueOnce(10 * 1024 * 1024);
+        try {
+          initLlama.mockResolvedValue(
+            makeMockContext({
+              bench: jest
+                .fn()
+                .mockImplementation(
+                  () =>
+                    new Promise(resolve =>
+                      setTimeout(
+                        () => resolve({speedPp: 20, speedTg: 10}),
+                        3500,
+                      ),
+                    ),
+                ),
+            }),
+          );
+          const running = runMatrix(
+            {...config, backends: ['cpu']},
+            setStatus,
+            setLastCell,
+          );
+          await jest.advanceTimersByTimeAsync(4000);
+          await running;
+          expect(lastWrittenReport().runs[0].peak_memory_mb).toBe(12);
+          expect(jest.getTimerCount()).toBe(0);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('finishes benchmark ownership cleanup when native log toggles fail', async () => {
+        toggleNativeLog.mockRejectedValue(new Error('logging unavailable'));
+        await runMatrix({...config, backends: ['cpu']}, setStatus, setLastCell);
+        expect(lastWrittenReport().outcome).toBe('complete');
+        expect(modelStore.exitBenchmarkMode).toHaveBeenCalledTimes(1);
+      });
+
+      it('continues the existing download path only when offline mode is absent', async () => {
+        jest.useFakeTimers();
+        const entry = {
+          ...(modelStore.models as any)[0],
+          isDownloaded: false,
+          progress: 50,
+        };
+        (modelStore as any).models = [entry];
+        jest
+          .mocked(modelStore.downloadHFModel)
+          .mockImplementationOnce(async () => {
+            setTimeout(() => {
+              // MobX converts the assigned object to an observable entry;
+              // update the stored entry, not the original detached literal.
+              (modelStore.models as any)[0].isDownloaded = true;
+            }, 600);
+          });
+        try {
+          const running = runMatrix(
+            {...config, backends: ['cpu'], require_preseeded: false},
+            setStatus,
+            setLastCell,
+          );
+          await jest.advanceTimersByTimeAsync(2000);
+          await running;
+          expect(modelStore.downloadHFModel).toHaveBeenCalledTimes(1);
+          expect(lastWrittenReport().preseeded).toBe(false);
+          expect(lastWrittenReport().runs[0].status).toBe('ok');
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it.each([
+        {devices: []},
+        {devices: [{backend: 'Vulkan', deviceName: 'wrong-name'}]},
+      ])(
+        'does not init without a concrete Vulkan device: %j',
+        async ({devices}) => {
+          getBackendDevicesInfo.mockResolvedValue(devices);
+          await runMatrix(
+            {...config, backends: ['vulkan']},
+            setStatus,
+            setLastCell,
+          );
+          expect(initLlama).not.toHaveBeenCalled();
+          expect(lastWrittenReport().runs[0].error).toBe(
+            'Vulkan device not available',
+          );
+        },
+      );
+
+      it('handles failed device enumeration without native init', async () => {
+        getBackendDevicesInfo.mockRejectedValue(
+          new Error('enumeration failed'),
+        );
+        await runMatrix(
+          {...config, backends: ['vulkan']},
+          setStatus,
+          setLastCell,
+        );
+        expect(initLlama).not.toHaveBeenCalled();
+        expect(lastWrittenReport().runs[0].status).toBe('failed');
+      });
+
+      it('fails missing preseed without downloading', async () => {
+        (modelStore as any).models = [];
+        await runMatrix({...config, backends: ['cpu']}, setStatus, setLastCell);
+        expect(lastWrittenReport().runs[0].error).toContain(
+          'preseeded-model-missing:',
+        );
+        expect(modelStore.downloadHFModel).not.toHaveBeenCalled();
+        expect(initLlama).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['invalid', 'invalid-model-sha256'],
+        ['a'.repeat(64), 'model-sha256-mismatch'],
+        ['B'.repeat(64), null],
+      ])('checks model digest %s before native init', async (sha256, error) => {
+        RNFS.hash = jest.fn().mockResolvedValue('b'.repeat(64));
+        await runMatrix(
+          {
+            ...config,
+            backends: ['cpu'],
+            models: [
+              {
+                ...config.models[0],
+                quants: [{...config.models[0].quants[0], sha256}],
+              },
+            ],
+          },
+          setStatus,
+          setLastCell,
+        );
+        expect(lastWrittenReport().runs[0].status).toBe(
+          error ? 'failed' : 'ok',
+        );
+        if (error) {
+          expect(lastWrittenReport().runs[0].error).toBe(error);
+          expect(initLlama).not.toHaveBeenCalled();
+        } else {
+          expect(RNFS.hash).toHaveBeenCalledWith(expect.any(String), 'sha256');
+          expect(initLlama).toHaveBeenCalledTimes(1);
+        }
+      });
+
+      it('stops before another GPU allocation if Vulkan context release rejects', async () => {
+        const release = jest
+          .fn()
+          .mockRejectedValue(new Error('driver release'));
+        vulkanContext(undefined, release);
+        await expect(
+          runMatrix({...config, backends: ['vulkan']}, setStatus, setLastCell),
+        ).rejects.toThrow('vulkan-context-release-failed');
+        expect(initLlama).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(lastWrittenReport().outcome).toBe(
+          'error:vulkan-context-release-failed',
+        );
+        expect(modelStore.exitBenchmarkMode).toHaveBeenCalledTimes(1);
+        expect(toggleNativeLog).toHaveBeenLastCalledWith(false);
+      });
+
+      it.each([
+        {require_preseeded: 'false'},
+        {context_params: null},
+        {context_params: []},
+        {context_params: {devices: ['Vulkan0']}},
+        {context_params: {n_ctx: 0}},
+        {context_params: {n_threads: 1.5}},
+        {vulkan_gpu_layers: []},
+        {vulkan_gpu_layers: [0]},
+        {vulkan_gpu_layers: [-1]},
+        {vulkan_gpu_layers: [8, 8]},
+        {vulkan_gpu_layers: [NaN]},
+        {vulkan_gpu_layers: 'all'},
+      ])(
+        'rejects malformed config before taking store ownership: %j',
+        async invalid => {
+          await expect(
+            runMatrix({...config, ...invalid} as any, setStatus, setLastCell),
+          ).rejects.toThrow('invalid-');
+          expect(modelStore.enterBenchmarkMode).not.toHaveBeenCalled();
+          expect(initLlama).not.toHaveBeenCalled();
+        },
+      );
+    });
 
     it('takes ownership via enterBenchmarkMode at start and releases it via exitBenchmarkMode in finally', async () => {
       stubOpenCLLogs();
@@ -641,7 +1202,6 @@ describe('BenchmarkRunnerScreen', () => {
       async (...names) => {
         const originalOS = Platform.OS;
         Platform.OS = 'android';
-        const {getBackendDevicesInfo} = require('llama.rn');
         const actualSelection = jest.requireActual(
           '../../../utils/deviceSelection',
         );

@@ -250,7 +250,7 @@ index eb52272..9ff97ad 100644
      void invokeAsyncTracked(
          std::shared_ptr<react::CallInvoker> callInvoker,
 diff --git a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
-index ffd7942..a2c5190 100644
+index ffd7942..123c400 100644
 --- a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
 +++ b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
 @@ -13,11 +13,13 @@
@@ -364,17 +364,33 @@ index ffd7942..a2c5190 100644
      }
  
      void installJSIBindings(
-@@ -732,7 +780,8 @@ namespace rnllama_jsi {
+@@ -681,7 +729,7 @@ namespace rnllama_jsi {
+                         cparams.progress_callback_user_data = progressData.get();
+                     }
+ 
+-                    auto ctx = new rnllama::llama_rn_context();
++                    auto ctx = std::make_shared<rnllama::llama_rn_context>();
+                     // Prompt state cache tuning (multi-turn KV reuse on
+                     // recurrent/hybrid/SWA models). Budget in MiB; 0 disables it.
+                     {
+@@ -693,7 +741,6 @@ namespace rnllama_jsi {
+                          ctx->attachThreadpoolsIfAvailable();
+ 
+                          if (ctx->params.embedding && llama_model_has_encoder(ctx->model) && llama_model_has_decoder(ctx->model)) {
+-                             delete ctx;
+                              throw std::runtime_error("Embedding is not supported in encoder-decoder models");
+                          }
+ 
+@@ -732,7 +779,7 @@ namespace rnllama_jsi {
                               }
                           }
  
 -                         addContext(contextId, (long)ctx);
 +                         ContextRef ctxRef(ctx);
-+                         g_llamaContexts.add(contextId, ctxRef);
  
                           std::string androidLibName = "";
                           #if defined(__ANDROID__)
-@@ -743,7 +792,7 @@ namespace rnllama_jsi {
+@@ -743,16 +790,17 @@ namespace rnllama_jsi {
                               {"reasonNoGPU", reasonNoGPU},
                               {"systemInfo", common_params_get_system_info(ctx->params)},
                               // Model metadata and chat template capabilities
@@ -383,7 +399,18 @@ index ffd7942..a2c5190 100644
                               {"devices", usedDevices},
                               {"androidLib", androidLibName},
                           });
-@@ -811,7 +860,7 @@ namespace rnllama_jsi {
+ 
++                         g_llamaContexts.add(contextId, ctxRef);
++
+                          return [result](jsi::Runtime& rt) {
+                              return fromJson(rt, result);
+                          };
+                     } else {
+-                        delete ctx;
+                         throw std::runtime_error("Failed to load model");
+                     }
+                 }, contextId);
+@@ -811,7 +859,7 @@ namespace rnllama_jsi {
                  return createPromiseTask(runtime, callInvoker, [contextId, path]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
                      ContextClaim claim(ctx);
@@ -392,7 +419,7 @@ index ffd7942..a2c5190 100644
                      return [result](jsi::Runtime& rt) {
                          return fromJson(rt, result);
                      };
-@@ -831,7 +880,7 @@ namespace rnllama_jsi {
+@@ -831,7 +879,7 @@ namespace rnllama_jsi {
                  return createPromiseTask(runtime, callInvoker, [contextId, path, size]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
                      ContextClaim claim(ctx);
@@ -401,7 +428,7 @@ index ffd7942..a2c5190 100644
                      return [tokens_saved](jsi::Runtime& rt) {
                          return jsi::Value(tokens_saved);
                      };
-@@ -1122,7 +1171,7 @@ namespace rnllama_jsi {
+@@ -1122,7 +1170,7 @@ namespace rnllama_jsi {
                  ContextClaim claim(ctx);
                  ctx->completion->rewind();
  
@@ -410,7 +437,7 @@ index ffd7942..a2c5190 100644
  
                  std::vector<std::string> mediaPaths;
                  // media_paths: string | string[]
-@@ -1147,7 +1196,7 @@ namespace rnllama_jsi {
+@@ -1147,7 +1195,7 @@ namespace rnllama_jsi {
  
                  jsi::Value promise = createPromiseTask(runtime, callInvoker, [runtimePtr = std::shared_ptr<jsi::Runtime>(&runtime, [](jsi::Runtime*){}), contextId, onToken, emitPartial, mediaPaths, chat_format, reasoning_format, generation_prompt, chat_parser, prefill_text, callInvoker]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
@@ -419,7 +446,7 @@ index ffd7942..a2c5190 100644
  
                      if (ctx->completion == nullptr) {
                          throw std::runtime_error("Completion not initialized");
-@@ -1187,6 +1236,7 @@ namespace rnllama_jsi {
+@@ -1187,6 +1235,7 @@ namespace rnllama_jsi {
  
                      size_t sent_count = 0;
  
@@ -427,7 +454,7 @@ index ffd7942..a2c5190 100644
                      while (ctx->completion->has_next_token && !ctx->completion->is_interrupted) {
                          const rnllama::completion_token_output token_with_probs = ctx->completion->doCompletion();
                          if (token_with_probs.tok == -1 || ctx->completion->incomplete) {
-@@ -1228,7 +1278,7 @@ namespace rnllama_jsi {
+@@ -1228,7 +1277,7 @@ namespace rnllama_jsi {
  
                                  auto runtime = runtimePtr;
                                  if (runtime) {
@@ -436,7 +463,7 @@ index ffd7942..a2c5190 100644
                                      if (has_partial_output) {
                                          addChatOutputFields(tokenResult, partial_output);
                                      }
-@@ -1246,10 +1296,10 @@ namespace rnllama_jsi {
+@@ -1246,10 +1295,10 @@ namespace rnllama_jsi {
                      }
  
                      common_perf_print(ctx->ctx, ctx->completion->ctx_sampling);
@@ -449,7 +476,7 @@ index ffd7942..a2c5190 100644
  
                      return [contextId, result](jsi::Runtime& rt) -> jsi::Value {
                          if (!g_llamaContexts.get(contextId)) {
-@@ -1363,7 +1413,7 @@ namespace rnllama_jsi {
+@@ -1363,7 +1412,7 @@ namespace rnllama_jsi {
                      throw jsi::JSError(runtime, "This model only answers decisions, see decide()");
                  }
                  auto originalParams = ctxPtr->params;
@@ -458,7 +485,7 @@ index ffd7942..a2c5190 100644
                  common_params cparams = ctxPtr->params;
                  ctxPtr->params = originalParams;
  
-@@ -1402,7 +1452,14 @@ namespace rnllama_jsi {
+@@ -1402,7 +1451,14 @@ namespace rnllama_jsi {
                      auto tokenizeResult = ctx->tokenize(cparams.prompt, mediaPaths);
                      std::vector<llama_token> tokens = tokenizeResult.tokens;
  
@@ -474,7 +501,7 @@ index ffd7942..a2c5190 100644
                          int requestId = token.request_id;
                          rnllama::completion_chat_output parsed_output;
                          bool has_parsed_output = false;
-@@ -1420,7 +1477,7 @@ namespace rnllama_jsi {
+@@ -1420,7 +1476,7 @@ namespace rnllama_jsi {
  
                          auto callbacks = RequestManager::getInstance().getRequest(contextId, requestId);
                          if (callbacks.onToken) {
@@ -483,7 +510,7 @@ index ffd7942..a2c5190 100644
                              if (has_parsed_output) {
                                  addChatOutputFields(tokenResult, parsed_output);
                              }
-@@ -1496,7 +1553,7 @@ namespace rnllama_jsi {
+@@ -1496,7 +1552,7 @@ namespace rnllama_jsi {
                      if (result == rnllama::llama_rn_cancel_result::QUEUED) {
                          auto callbacks = RequestManager::getInstance().takeRequest(contextId, requestId);
                          if (callbacks.onComplete) {
@@ -492,7 +519,7 @@ index ffd7942..a2c5190 100644
                              callbacks.onComplete->call(runtime, fromJson(runtime, response));
                          }
                      }
-@@ -1756,12 +1813,9 @@ namespace rnllama_jsi {
+@@ -1756,12 +1812,9 @@ namespace rnllama_jsi {
                  int contextId = (int)arguments[0].asNumber();
                  int subscriberId = (int)arguments[1].asNumber();
  
@@ -508,7 +535,7 @@ index ffd7942..a2c5190 100644
                  }
  
                  return jsi::Value::undefined();
-@@ -1776,33 +1830,17 @@ namespace rnllama_jsi {
+@@ -1776,33 +1829,17 @@ namespace rnllama_jsi {
                   int contextId = (int)arguments[0].asNumber();
                   return createPromiseTask(runtime, callInvoker, [contextId]() -> PromiseResultGenerator {
                       RequestManager::getInstance().clearContext(contextId);
@@ -547,7 +574,7 @@ index ffd7942..a2c5190 100644
                       }
                       return [](jsi::Runtime& rt) { return jsi::Value::undefined(); };
                   }, contextId, false);  // trackTask=false - release should not count itself
-@@ -1817,33 +1855,18 @@ namespace rnllama_jsi {
+@@ -1817,33 +1854,18 @@ namespace rnllama_jsi {
                   return createPromiseTask(runtime, callInvoker, []() -> PromiseResultGenerator {
                       RequestManager::getInstance().clearAll();
  
@@ -587,7 +614,7 @@ index ffd7942..a2c5190 100644
                       return [](jsi::Runtime& rt) { return jsi::Value::undefined(); };
                   }, -1, false);  // contextId=-1 (not tracked), trackTask=false
              }
-@@ -2040,7 +2063,7 @@ namespace rnllama_jsi {
+@@ -2040,7 +2062,7 @@ namespace rnllama_jsi {
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
                      try {
@@ -596,7 +623,7 @@ index ffd7942..a2c5190 100644
                          json res = json::object({{"prompt", audio_result.prompt}});
                          if (!audio_result.grammar.empty()) {
                              res["grammar"] = audio_result.grammar;
-@@ -2066,7 +2089,7 @@ namespace rnllama_jsi {
+@@ -2066,7 +2088,7 @@ namespace rnllama_jsi {
                  return createPromiseTask(runtime, callInvoker, [contextId]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
@@ -605,7 +632,7 @@ index ffd7942..a2c5190 100644
                      json res = json::object({
                          {"type", cap.type},
                          {"promptKind", cap.prompt_kind},
-@@ -2095,7 +2118,7 @@ namespace rnllama_jsi {
+@@ -2095,7 +2117,7 @@ namespace rnllama_jsi {
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
                      try {
@@ -614,7 +641,7 @@ index ffd7942..a2c5190 100644
                          return [audio_data](jsi::Runtime& rt) {
                              return makeFloat32Array(rt, audio_data);
                          };
-@@ -2158,7 +2181,7 @@ namespace rnllama_jsi {
+@@ -2158,7 +2180,7 @@ namespace rnllama_jsi {
                      }
  
                      try {
@@ -623,7 +650,7 @@ index ffd7942..a2c5190 100644
                          json res = json::object({
                              {"codes", r.codes},
                              {"nCodebook", r.n_codebook},
-@@ -2195,14 +2218,14 @@ namespace rnllama_jsi {
+@@ -2195,14 +2217,14 @@ namespace rnllama_jsi {
                      auto ctx = getContextOrThrow(contextId);
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
@@ -640,7 +667,7 @@ index ffd7942..a2c5190 100644
                          has_emotion ? opts.emotion : 0.5f, has_emotion, opts.bake);
  
                      const rnllama::rn_speaker * spk = ctx->tts_wrapper->getSpeaker(speakerId);
-@@ -2234,7 +2257,7 @@ namespace rnllama_jsi {
+@@ -2234,7 +2256,7 @@ namespace rnllama_jsi {
                      auto ctx = getContextOrThrow(contextId);
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
@@ -649,7 +676,7 @@ index ffd7942..a2c5190 100644
  
                      const rnllama::rn_speaker * spk = ctx->tts_wrapper->getSpeaker(speakerId);
                      if (!spk) throw std::runtime_error("bakeSpeaker: speaker id not found");
-@@ -2283,7 +2306,7 @@ namespace rnllama_jsi {
+@@ -2283,7 +2305,7 @@ namespace rnllama_jsi {
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
                      try {
@@ -658,7 +685,7 @@ index ffd7942..a2c5190 100644
                          return [audio_data](jsi::Runtime& rt) {
                              return makeFloat32Array(rt, audio_data);
                          };
-@@ -2358,19 +2381,9 @@ namespace rnllama_jsi {
+@@ -2358,19 +2380,9 @@ namespace rnllama_jsi {
          llama_log_set(llama_log_callback_default, nullptr);
  
          RequestManager::getInstance().clearAll();
@@ -681,7 +708,7 @@ index ffd7942..a2c5190 100644
          }
  
          if (contexts.empty()) {
-@@ -2379,12 +2392,9 @@ namespace rnllama_jsi {
+@@ -2379,12 +2391,9 @@ namespace rnllama_jsi {
          }
          ThreadPool::getInstance().shutdown();
  
@@ -711,7 +738,7 @@ index 7a065cb..5012051 100644
  #if defined(__ANDROID__)
      void setAndroidLoadedLibrary(const std::string& name);
 diff --git a/node_modules/llama.rn/cpp/rn-completion.cpp b/node_modules/llama.rn/cpp/rn-completion.cpp
-index 11141fd..b362862 100644
+index 11141fd..c2a5881 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.cpp
 +++ b/node_modules/llama.rn/cpp/rn-completion.cpp
 @@ -610,7 +610,17 @@ void llama_rn_context_completion::loadPrompt(const std::vector<std::string> &med
@@ -808,9 +835,43 @@ index 11141fd..b362862 100644
  }
  
  void llama_rn_context_completion::resetGenerationTimings() {
-@@ -1516,12 +1578,14 @@ completion_token_output llama_rn_context_completion::nextToken()
+@@ -858,6 +920,9 @@ void llama_rn_context_completion::evalMTPPrompt() {
+             // can't claim never-decoded cells (mirrors nextToken).
+             embd.resize(std::min(embd.size(), offset));
+             n_past = (llama_pos) offset;
++            if (ret < -1 && !parent_ctx->abortRequested()) {
++                throw std::runtime_error("RNLLAMA_FATAL_DECODE status=" + std::to_string(ret));
++            }
+             throw std::runtime_error("failed to evaluate speculative prompt batch, ret=" + std::to_string(ret));
+         }
+         if (!common_speculative_process(spec, spec_batch)) {
+@@ -948,6 +1013,9 @@ bool llama_rn_context_completion::refillMTPTokens() {
+ 
+     const int ret = llama_process(parent_ctx->ctx, LLAMA_PROCESS_TYPE_DECODE, spec_batch.get());
+     if (ret != 0) {
++        if (ret < -1 && !parent_ctx->abortRequested()) {
++            throw std::runtime_error("RNLLAMA_FATAL_DECODE status=" + std::to_string(ret));
++        }
+         throw std::runtime_error("failed to evaluate speculative target batch, ret=" + std::to_string(ret));
+     }
+     if (!common_speculative_process(spec, spec_batch)) {
+@@ -1514,18 +1582,34 @@ completion_token_output llama_rn_context_completion::nextToken()
+             }
+             llama_batch_free(b);
          } else {
-             if (llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval)))
+-            if (llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval)))
++            int decode_status = 0;
++            try {
++                decode_status = llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval));
++            } catch (const std::exception & e) {
++                embd.resize(n_past);
++                has_next_token = false;
++                if (!parent_ctx->abortRequested()) {
++                    throw std::runtime_error(std::string("RNLLAMA_FATAL_DECODE status=-2: ") + e.what());
++                }
++                return result;
++            }
++            if (decode_status)
              {
 -                LOG_ERROR("failed to eval, n_eval: %d, n_past: %d, n_threads: %d, embd: %s",
 -                    n_eval,
@@ -829,7 +890,14 @@ index 11141fd..b362862 100644
                  // Trim embd to what the memory actually contains so a later prefix
                  // match can't claim never-written cells.
                  embd.resize(n_past);
-@@ -1790,7 +1854,18 @@ size_t llama_rn_context_completion::findStoppingStrings(const std::string &text,
+                 has_next_token = false;
++                if (decode_status < -1 && !parent_ctx->abortRequested()) {
++                    throw std::runtime_error("RNLLAMA_FATAL_DECODE status=" + std::to_string(decode_status));
++                }
+                 return result;
+             }
+         }
+@@ -1790,7 +1874,18 @@ size_t llama_rn_context_completion::findStoppingStrings(const std::string &text,
  
  completion_token_output llama_rn_context_completion::doCompletion()
  {
@@ -849,6 +917,131 @@ index 11141fd..b362862 100644
  
      const std::string token_text = token_with_probs.tok == -1 ? "" : common_token_to_piece(parent_ctx->ctx, token_with_probs.tok);
      generated_text += utf8_gate.feed(token_text);
+@@ -2003,8 +2098,10 @@ json llama_rn_context_completion::bench(int pp, int tg, int pl, int nr) {
+     };
+ 
+     llama_batch batch = llama_batch_init(n_kv_max, 0, 1);
++    int fatal_decode_status = 0;
++    std::string fatal_decode_error;
+ 
+-    auto decode_helper = [ctx](llama_batch & batch_ref, int32_t n_batch_ref, bool synchronize) -> bool {
++    auto decode_helper = [this, ctx, &fatal_decode_status, &fatal_decode_error](llama_batch & batch_ref, int32_t n_batch_ref, bool synchronize) -> bool {
+         const int32_t total = batch_ref.n_tokens;
+         for (int32_t i = 0; i < total; i += n_batch_ref) {
+             const int32_t n_tokens_step = std::min(n_batch_ref, total - i);
+@@ -2019,20 +2116,55 @@ json llama_rn_context_completion::bench(int pp, int tg, int pl, int nr) {
+                 batch_ref.logits   + i,
+             };
+ 
+-            const int ret = llama_decode(ctx, batch_view);
+-            if (ret != 0) {
+-                LOG_ERROR("llama_decode() failed during benchmark, n_batch=%d ret=%d", n_batch_ref, ret);
++            int ret = 0;
++            try {
++                ret = llama_decode(ctx, batch_view);
++                if (ret == 0 && synchronize) {
++                    llama_synchronize(ctx);
++                }
++            } catch (const std::exception & e) {
++                if (!parent_ctx->abortRequested()) {
++                    fatal_decode_status = -2;
++                    fatal_decode_error = e.what();
++                    LOG_ERROR("llama_decode() threw during benchmark, n_batch=%d err=%s", n_batch_ref, e.what());
++                }
+                 return false;
+             }
+-
+-            if (synchronize) {
+-                llama_synchronize(ctx);
++            if (ret != 0) {
++                if (!parent_ctx->abortRequested()) {
++                    LOG_ERROR("llama_decode() failed during benchmark, n_batch=%d ret=%d", n_batch_ref, ret);
++                    if (ret < -1) {
++                        fatal_decode_status = ret;
++                    }
++                }
++                return false;
+             }
+         }
+ 
+         return true;
+     };
+ 
++    // A prior chat may leave sequence 0 populated. The benchmark starts at
++    // position 0, so clear both native memory and the matching prompt cache.
++    resetSpeculative();
++    llama_memory_clear(mem, false);
++    embd.clear();
++    clearStateCheckpoints();
++    n_past = 0;
++    is_interrupted = false;
++    parent_ctx->decode_aborted = false;
++    parent_ctx->completion_active = true;
++
++    auto throw_if_fatal_decode = [this, &fatal_decode_status, &fatal_decode_error]() {
++        if (fatal_decode_status < -1 && !parent_ctx->abortRequested()) {
++            std::string msg = "RNLLAMA_FATAL_DECODE status=" + std::to_string(fatal_decode_status);
++            if (!fatal_decode_error.empty()) {
++                msg += ": " + fatal_decode_error;
++            }
++            throw std::runtime_error(msg);
++        }
++    };
++
+     // warm up like the CLI benchmark
+     llama_batch_clear(&batch);
+     const int warmup_tokens = std::min(16, n_kv_max);
+@@ -2040,8 +2172,11 @@ json llama_rn_context_completion::bench(int pp, int tg, int pl, int nr) {
+         llama_batch_add(&batch, get_token_rand(), i, {0}, i == warmup_tokens - 1);
+     }
+     if (!decode_helper(batch, n_batch, true)) {
++        llama_memory_clear(mem, false);
+         llama_batch_free(batch);
++        parent_ctx->decode_aborted = false;
+         endCompletion();
++        throw_if_fatal_decode();
+         return json::object();
+     }
+ 
+@@ -2074,7 +2209,17 @@ json llama_rn_context_completion::bench(int pp, int tg, int pl, int nr) {
+             break;
+         }
+ 
+-        llama_synchronize(ctx);
++        try {
++            llama_synchronize(ctx);
++        } catch (const std::exception & e) {
++            if (!parent_ctx->abortRequested()) {
++                fatal_decode_status = -2;
++                fatal_decode_error = e.what();
++                LOG_ERROR("llama_synchronize() threw during benchmark: %s", e.what());
++            }
++            run_failed = true;
++            break;
++        }
+         const auto t_pp_end = ggml_time_us();
+ 
+         if (is_pp_shared && pl > 1) {
+@@ -2165,7 +2310,9 @@ json llama_rn_context_completion::bench(int pp, int tg, int pl, int nr) {
+     };
+ 
+     llama_batch_free(batch);
++    parent_ctx->decode_aborted = false;
+     endCompletion();
++    throw_if_fatal_decode();
+ 
+     return result_json;
+ }
+@@ -2207,7 +2354,8 @@ void llama_rn_context_completion::processMedia(
+         0,  // Use sequence ID 0 for non-parallel mode
+         recover,
+         capture,
+-        invalidate
++        invalidate,
++        [this]() { return parent_ctx->abortRequested(); }
+     );
+ }
+ 
 diff --git a/node_modules/llama.rn/cpp/rn-completion.h b/node_modules/llama.rn/cpp/rn-completion.h
 index d152478..13c490f 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.h
@@ -959,17 +1152,73 @@ index 8236f13..0bbb907 100644
  
  // Utility functions
 diff --git a/node_modules/llama.rn/cpp/rn-mtmd.hpp b/node_modules/llama.rn/cpp/rn-mtmd.hpp
-index 0065b43..122681f 100644
+index 0065b43..e7f9194 100644
 --- a/node_modules/llama.rn/cpp/rn-mtmd.hpp
 +++ b/node_modules/llama.rn/cpp/rn-mtmd.hpp
-@@ -658,6 +658,10 @@ inline void llama_rn_context_mtmd::processMedia(
-             );
+@@ -66,7 +66,8 @@ struct llama_rn_context_mtmd {
+         int32_t seq_id,  // Sequence ID for parallel slots
+         mtmd_state_recover_fn recover = nullptr,
+         mtmd_state_capture_fn capture = nullptr,
+-        mtmd_state_invalidate_fn invalidate = nullptr
++        mtmd_state_invalidate_fn invalidate = nullptr,
++        std::function<bool()> is_abort_requested = nullptr
+     );
+ 
+     // Check if multimodal is enabled
+@@ -428,7 +429,8 @@ inline void llama_rn_context_mtmd::processMedia(
+     int32_t seq_id,  // Sequence ID for parallel slots
+     mtmd_state_recover_fn recover,
+     mtmd_state_capture_fn capture,
+-    mtmd_state_invalidate_fn invalidate
++    mtmd_state_invalidate_fn invalidate,
++    std::function<bool()> is_abort_requested
+ ) {
+     // Multimodal path
+     std::string full_prompt = prompt;
+@@ -646,18 +648,36 @@ inline void llama_rn_context_mtmd::processMedia(
+             bool chunk_logits_last = (i == num_chunks - 1);
+             auto chunk = mtmd_input_chunks_get(chunks, i);
+ 
+-            int32_t res = mtmd_helper_eval_chunk_single(
+-                this->mtmd_ctx,
+-                ctx,
+-                chunk,
+-                n_past,
+-                seq_id,
+-                n_batch,
+-                chunk_logits_last,
+-                &new_n_past
+-            );
++            int32_t res = 0;
++            try {
++                res = mtmd_helper_eval_chunk_single(
++                    this->mtmd_ctx,
++                    ctx,
++                    chunk,
++                    n_past,
++                    seq_id,
++                    n_batch,
++                    chunk_logits_last,
++                    &new_n_past
++                );
++            } catch (const std::exception & e) {
++                mtmd_input_chunks_free(chunks);
++                embd.assign(all_tokens.begin(), all_tokens.begin() + n_past);
++                bitmap_past_hashes_ref.clear();
++                if (!is_abort_requested || !is_abort_requested()) {
++                    throw std::runtime_error(std::string("RNLLAMA_FATAL_DECODE status=-2: ") + e.what());
++                }
++                throw;
++            }
              if (res != 0) {
                  mtmd_input_chunks_free(chunks);
 +                // Memory holds this prompt up to n_past now: describe that, not the
 +                // previous turn, so a later prefix match can't claim cells it lost
 +                embd.assign(all_tokens.begin(), all_tokens.begin() + n_past);
 +                bitmap_past_hashes_ref.clear();
++                if (res < -1 && (!is_abort_requested || !is_abort_requested())) {
++                    throw std::runtime_error("RNLLAMA_FATAL_DECODE status=" + std::to_string(res));
++                }
                  throw std::runtime_error("Failed to evaluate chunks");
              }
              n_past = new_n_past;
@@ -1069,3 +1318,71 @@ index 451f652..54fb9ff 100644
  
      NSString * path_resource = [[NSProcessInfo processInfo].environment objectForKey:@"GGML_METAL_PATH_RESOURCES"];
      if (path_resource) {
+diff --git a/node_modules/llama.rn/android/build.gradle b/node_modules/llama.rn/android/build.gradle
+index 974aa85..b77cfc4 100644
+--- a/node_modules/llama.rn/android/build.gradle
++++ b/node_modules/llama.rn/android/build.gradle
+@@ -149,6 +149,25 @@ android {
+       "-DANDROID_STL=c++_shared",
+       "-DREACT_NATIVE_MINOR_VERSION=${REACT_NATIVE_MINOR_VERSION}"
+     ]
++    def vulkanExperiment = (project.findProperty('rnllamaVulkan') ?: 'false').toString() == 'true'
++    def vulkanDotGlslc = project.findProperty('rnllamaVulkanDotGlslc')?.toString()?.trim()
++    if (vulkanDotGlslc && !vulkanExperiment) {
++      throw new GradleException('rnllamaVulkanDotGlslc requires rnllamaVulkan=true')
++    }
++    if (vulkanExperiment && !isRNLlamaBuildFromSource) {
++      throw new GradleException('Vulkan experiment requires rnllamaBuildFromSource=true')
++    }
++    cmakeArgs += ["-DGGML_VULKAN=${vulkanExperiment ? 'ON' : 'OFF'}"]
++    if (vulkanExperiment) {
++      def vulkanAdapter = new File(rootProject.projectDir.parentFile, 'scripts/android-vulkan/rnllama-vulkan.cmake')
++      cmakeArgs += ["-DRNLLAMA_VULKAN_CMAKE=${vulkanAdapter.absolutePath.replace('\\', '/')}"]
++      if (project.findProperty('rnllamaVulkanCooperativeMatrix')?.toString() == 'true') {
++        cmakeArgs += ['-DRNLLAMA_VULKAN_COOPERATIVE_MATRIX=ON']
++      }
++      if (vulkanDotGlslc) {
++        cmakeArgs += ["-DRNLLAMA_VULKAN_DOT_GLSLC=${new File(vulkanDotGlslc).absolutePath.replace('\\', '/')}"]
++      }
++    }
+ 
+     // Narrows the CPU-feature variants built for each ABI. Each variant is a full
+     // copy of the source tree, so CI uses this to keep build times sane.
+diff --git a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
+index 0e8ace5..4c792ee 100644
+--- a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
++++ b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
+@@ -13,6 +13,14 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/../../../../cmake/rnllama-sources.cmake)
+ 
+ include_directories(${RNLLAMA_INCLUDE_DIRS})
+ 
++option(GGML_VULKAN "Enable the experimental PocketPal Android Vulkan core" OFF)
++if (GGML_VULKAN)
++    if (CMAKE_VERSION VERSION_LESS 3.19 OR NOT EXISTS "${RNLLAMA_VULKAN_CMAKE}")
++        message(FATAL_ERROR "Vulkan requires CMake >=3.19 and RNLLAMA_VULKAN_CMAKE adapter")
++    endif()
++    include("${RNLLAMA_VULKAN_CMAKE}")
++endif()
++
+ find_library(LOG_LIB log)
+ 
+ # Check if building standalone (for prebuilts) or as subdirectory (for source build)
+@@ -67,6 +75,10 @@ function(build_rnllama_library target_name arch cpu_flags)
+     # (full LTO here OOM-killed 16 GB CI runners).
+     target_compile_options(${target_name} PRIVATE -DGGML_USE_CPU -DGGML_USE_CPU_REPACK -pthread ${cpu_flags} -fvectorize -ffp-model=fast -fno-finite-math-only -flto=thin -D_GNU_SOURCE)
+ 
++    if (GGML_VULKAN AND target_name STREQUAL "rnllama_v8_2_dotprod_i8mm")
++        rnllama_add_vulkan(${target_name})
++    endif()
++
+     if (CMAKE_BUILD_TYPE AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+         target_compile_options(${target_name} PRIVATE -DRNLLAMA_ANDROID_ENABLE_LOGGING)
+     endif ()
+@@ -240,3 +252,7 @@ elseif (ANDROID_ABI AND ANDROID_ABI STREQUAL "x86_64")
+     build_rnllama_library("rnllama_x86_64" "x86" "-march=x86-64;-mtune=generic;-msse4.2;-mpopcnt")
+ 
+ endif ()
++
++if (GGML_VULKAN AND NOT TARGET rnllama_v8_2_dotprod_i8mm)
++    message(FATAL_ERROR "Vulkan requires the existing dotprod+i8mm ARM64 core; do not filter it out")
++endif()

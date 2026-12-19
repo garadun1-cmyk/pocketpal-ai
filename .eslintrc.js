@@ -50,6 +50,8 @@ module.exports = {
     'build/',
     'dist/',
     'e2e/',
+    'build-logs/',
+    'artifacts/',
   ],
   rules: {
     'prettier/prettier': 'error',

@@ -79,6 +79,8 @@ export type EffectiveBackend =
   | 'cpu+hexagon-partial'
   | 'metal'
   | 'cpu+metal-partial'
+  | 'vulkan'
+  | 'cpu+vulkan-partial'
   | 'unknown';
 
 // Larger than strictly necessary on purpose — when a cell goes wrong we
@@ -298,8 +300,25 @@ export function deriveEffectiveBackend(signals: LogSignals): EffectiveBackend {
   const hasHTP = wKeys.some(k => k.startsWith('HTP'));
   const hasOpenCL = wKeys.some(k => k === 'OpenCL');
   const hasMetal = wKeys.some(k => k.startsWith('MTL'));
+  const hasVulkan = wKeys.some(k => /^Vulkan\d+$/.test(k));
   const hasOnlyCPU =
     wKeys.length > 0 && wKeys.every(k => k === 'CPU' || k === 'CPU_REPACK');
+
+  if (hasVulkan) {
+    // Registry enumeration alone is insufficient: require allocated weights.
+    // Zero offloaded layers must never pass a requested Vulkan cell.
+    if (signals.offloaded_layers === 0) {
+      return 'cpu';
+    }
+    if (
+      signals.offloaded_layers !== null &&
+      signals.total_layers !== null &&
+      signals.offloaded_layers < signals.total_layers
+    ) {
+      return 'cpu+vulkan-partial';
+    }
+    return 'vulkan';
+  }
 
   if (hasHTP) {
     if (
@@ -375,7 +394,7 @@ export function deriveEffectiveBackend(signals: LogSignals): EffectiveBackend {
  * `logSignals.ts` stays standalone and importable from non-screen code
  * (tests, future tooling).
  */
-export type RequestedBackend = 'cpu' | 'gpu' | 'hexagon';
+export type RequestedBackend = 'cpu' | 'gpu' | 'hexagon' | 'vulkan';
 
 /**
  * Returns true when the actual backend the cell landed on satisfies the
@@ -405,5 +424,7 @@ export function requestSatisfiedBy(
       );
     case 'hexagon':
       return actual === 'hexagon' || actual === 'cpu+hexagon-partial';
+    case 'vulkan':
+      return actual === 'vulkan' || actual === 'cpu+vulkan-partial';
   }
 }

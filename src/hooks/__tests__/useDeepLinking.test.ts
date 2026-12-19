@@ -25,6 +25,9 @@ import {chatSessionStore, palStore} from '../../store';
 // `useNavigation()` once per render, so capturing the function from a
 // module-level mock keeps the spy alive across re-renders.
 const mockNavigate = jest.fn();
+jest.mock('../../__automation__/vulkanRecovery', () => ({
+  runVulkanRecoveryProbe: jest.fn().mockResolvedValue(true),
+}));
 
 jest.mock('@react-navigation/native', () => {
   const actualNav = jest.requireActual('@react-navigation/native');
@@ -68,6 +71,51 @@ describe('useDeepLinking — cold-launch routing', () => {
   afterEach(() => {
     getInitialURLSpy.mockRestore();
     alertSpy.mockRestore();
+  });
+
+  it('starts the isolated recovery command on cold launch', async () => {
+    const {
+      runVulkanRecoveryProbe,
+    } = require('../../__automation__/vulkanRecovery');
+    getInitialURLSpy.mockResolvedValue('pocketpal://e2e/vulkan-recovery');
+    renderHook(() => useDeepLinking());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(runVulkanRecoveryProbe).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the recovery route inactive outside E2E builds', async () => {
+    const {
+      runVulkanRecoveryProbe,
+    } = require('../../__automation__/vulkanRecovery');
+    (global as any).__E2E__ = false;
+    getInitialURLSpy.mockResolvedValue('pocketpal://e2e/vulkan-recovery');
+    renderHook(() => useDeepLinking());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(runVulkanRecoveryProbe).not.toHaveBeenCalled();
+  });
+
+  it('contains a rejected recovery command', async () => {
+    const {
+      runVulkanRecoveryProbe,
+    } = require('../../__automation__/vulkanRecovery');
+    runVulkanRecoveryProbe.mockRejectedValueOnce(new Error('busy'));
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    getInitialURLSpy.mockResolvedValue('pocketpal://e2e/vulkan-recovery');
+    try {
+      renderHook(() => useDeepLinking());
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warning).toHaveBeenCalledWith(
+        'VULKAN_RECOVERY_PROBE',
+        'command_rejected',
+      );
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it('navigates to BenchmarkRunner with autostart:false for the bare bench URL on cold launch', async () => {
@@ -151,6 +199,33 @@ describe('useDeepLinking — cold-launch routing', () => {
     await Promise.resolve();
 
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('starts exactly one recovery probe on a warm-state url event', async () => {
+    const {
+      runVulkanRecoveryProbe,
+    } = require('../../__automation__/vulkanRecovery');
+    getInitialURLSpy.mockResolvedValue(null);
+    const handlers: Array<(event: {url: string}) => void> = [];
+    const listener = jest
+      .spyOn(Linking, 'addEventListener')
+      .mockImplementation((_event, callback: any) => {
+        handlers.push(callback);
+        return {remove: jest.fn()} as any;
+      });
+    try {
+      renderHook(() => useDeepLinking());
+      await Promise.resolve();
+      await Promise.resolve();
+      handlers.forEach(handler =>
+        handler({url: 'pocketpal://e2e/vulkan-recovery'}),
+      );
+      await Promise.resolve();
+      expect(runVulkanRecoveryProbe).toHaveBeenCalledTimes(1);
+      expect(mockNavigate).not.toHaveBeenCalled();
+    } finally {
+      listener.mockRestore();
+    }
   });
 
   it('navigates on warm-state url events (WDIO deepLink path)', async () => {

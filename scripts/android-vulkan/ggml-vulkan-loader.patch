@@ -1,0 +1,106 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index c094368..739963c 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1,5 +1,12 @@
+ #include "ggml-vulkan-common.h"
+ 
++#if defined(__ANDROID__)
++#include <android/log.h>
++#endif
++#ifndef VK_VENDOR_ID_ARM
++#define VK_VENDOR_ID_ARM 0x13b5
++#endif
++
+ static vk_device_architecture get_device_architecture(const vk::PhysicalDevice& device) {
+     vk::PhysicalDeviceProperties props = device.getProperties();
+ 
+@@ -4494,7 +4501,7 @@ vk_device ggml_vk_get_device(size_t idx) {
+             device_extensions.push_back("VK_EXT_device_fault");
+         }
+ 
+-        vkGetPhysicalDeviceFeatures2(device->physical_device, &device_features2);
++        VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(device->physical_device, &device_features2);
+ 
+         device->device_fault = device->device_fault && fault_features.deviceFault;
+ 
+@@ -4789,6 +4796,13 @@ vk_device ggml_vk_get_device(size_t idx) {
+             .setPEnabledExtensionNames(device_extensions);
+         device_create_info.setPNext(&device_features2);
+         device->device = device->physical_device.createDevice(device_create_info);
++#if defined(__ANDROID__) && defined(GGML_VULKAN_COOPMAT_GLSLC_SUPPORT)
++        __android_log_print(ANDROID_LOG_INFO, "PocketPalVulkan",
++            "COOPMAT_DEVICE active=%d fp16_fp32=%ux%ux%u int8=%d int_shape=%ux%ux%u",
++            int(device->coopmat_support), device->coopmat_m, device->coopmat_n, device->coopmat_k,
++            int(device->coopmat_support && device->coopmat_int_support),
++            device->coopmat_int_m, device->coopmat_int_n, device->coopmat_int_k);
++#endif
+ 
+         if (device->device_fault) {
+             device->pfn_vkGetDeviceFaultInfoEXT = (PFN_vkGetDeviceFaultInfoEXT)
+@@ -4800,6 +4814,7 @@ vk_device ggml_vk_get_device(size_t idx) {
+ 
+         // Shaders
+         // Disable matmul tile sizes early if performance low or not supported
++        const bool disable_arm_mul_mat_l = (device->vendor_id == VK_VENDOR_ID_ARM) && (std::string(device->properties.deviceName.data()).find("Mali-G925") != std::string::npos) && (getenv("GGML_VK_DISABLE_MUL_MAT_L") != nullptr);
+         for (uint32_t i = 0; i < GGML_TYPE_COUNT; ++i) {
+             switch (device->vendor_id) {
+ #ifndef GGML_VULKAN_RUN_TESTS
+@@ -4847,6 +4862,14 @@ vk_device ggml_vk_get_device(size_t idx) {
+                 device->mul_mat_id_m[i] = true;
+                 device->mul_mat_id_s[i] = true;
+                 break;
++            case VK_VENDOR_ID_ARM:
++                device->mul_mat_l[i] = !disable_arm_mul_mat_l;
++                device->mul_mat_m[i] = true;
++                device->mul_mat_s[i] = true;
++                device->mul_mat_id_l[i] = !disable_arm_mul_mat_l;
++                device->mul_mat_id_m[i] = true;
++                device->mul_mat_id_s[i] = true;
++                break;
+ #endif
+             default:
+                 device->mul_mat_l[i] = true;
+@@ -4878,6 +4901,14 @@ vk_device ggml_vk_get_device(size_t idx) {
+             device->mul_mat_id_m_int[i] = device->mul_mat_id_m[i];
+             device->mul_mat_id_s_int[i] = device->mul_mat_id_s[i];
+         }
++#if defined(__ANDROID__)
++        __android_log_print(ANDROID_LOG_INFO, "PocketPalVulkan",
++            "MATMUL_TILES vendor=0x%x mul_mat_l=%d mul_mat_m=%d mul_mat_s=%d",
++            device->vendor_id,
++            int(device->mul_mat_l[GGML_TYPE_Q4_K]),
++            int(device->mul_mat_m[GGML_TYPE_Q4_K]),
++            int(device->mul_mat_s[GGML_TYPE_Q4_K]));
++#endif
+ 
+ 
+         std::vector<vk::DescriptorSetLayoutBinding> dsl_binding;
+@@ -5131,7 +5162,7 @@ static void ggml_vk_print_gpu_info(size_t idx) {
+     }
+ #endif
+ 
+-    vkGetPhysicalDeviceFeatures2(physical_device, &device_features2);
++    VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(physical_device, &device_features2);
+ 
+     fp16 = fp16 && vk12_features.shaderFloat16;
+ 
+@@ -5299,6 +5330,9 @@ void ggml_vk_instance_init() {
+ 
+     // See https://github.com/KhronosGroup/Vulkan-Hpp?tab=readme-ov-file#extensions--per-device-function-pointers-
+     VULKAN_HPP_DEFAULT_DISPATCHER.init(vk_instance.instance);
++    if (VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2 == nullptr) {
++        throw vk::SystemError(vk::Result::eErrorFeatureNotPresent, "vkGetPhysicalDeviceFeatures2 unavailable");
++    }
+ 
+     std::vector<vk::PhysicalDevice> devices = vk_instance.instance.enumeratePhysicalDevices();
+ 
+@@ -16424,7 +16458,7 @@ bool ggml_vk_device_is_supported(const vk::PhysicalDevice & vkdev) {
+     vk11_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+     device_features2.pNext = &vk11_features;
+ 
+-    vkGetPhysicalDeviceFeatures2(vkdev, &device_features2);
++    VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(vkdev, &device_features2);
+ 
+     return vk11_features.storageBuffer16BitAccess;
+ }

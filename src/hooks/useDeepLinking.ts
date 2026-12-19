@@ -17,6 +17,7 @@ import {
   parseBenchmarkAutostart,
 } from '../__automation__/benchmarkRoute';
 import {isPlusFeatureUrl} from '../__automation__/plusFeatureRoute';
+import {isVulkanRecoveryUrl} from '../__automation__/vulkanRecoveryRoute';
 
 /**
  * Hook for handling deep link navigation
@@ -134,7 +135,14 @@ export const useDeepLinking = () => {
       return;
     }
     const routeE2eScreen = (url: string | null | undefined) => {
-      if (isBenchmarkRunnerUrl(url)) {
+      if (isVulkanRecoveryUrl(url)) {
+        const {
+          runVulkanRecoveryProbe,
+        } = require('../__automation__/vulkanRecovery');
+        runVulkanRecoveryProbe().catch(() => {
+          console.warn('VULKAN_RECOVERY_PROBE', 'command_rejected');
+        });
+      } else if (isBenchmarkRunnerUrl(url)) {
         // Resolve autostart from the same raw URL the gate matched, via the
         // shared helper, so cold-launch (getInitialURL) and warm-launch
         // ('url' event) deliveries — and the iOS dispatchAutomationDeepLink

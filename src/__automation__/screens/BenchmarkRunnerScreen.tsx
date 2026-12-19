@@ -11,6 +11,7 @@ import {useRoute} from '@react-navigation/native';
 import RNDeviceInfo from 'react-native-device-info';
 import {
   addNativeLogListener,
+  getBackendDevicesInfo,
   initLlama,
   toggleNativeLog,
   type LlamaContext,
@@ -60,11 +61,9 @@ const reportPath = (timestamp: string) =>
 
 type Status = string; // 'idle' | 'downloading:<f>[ <pct>%]' | 'running:<i/n>:<tag>' (tag may include /<key=val;...> override suffix) | 'cell-failed:<i/n>:<msg>' | 'complete' | 'error:<msg>'
 
-/** Closed enum for the requested-backend axis. Hexagon (Qualcomm NPU) is a
- * third backend value, distinct from cpu/gpu, and gated by the same
- * fail-fast pattern as `gpu` — if the device has no Hexagon, hexagon cells
- * fail and the matrix continues. (WHAT §1a, §8 D1.) */
-export type Backend = 'cpu' | 'gpu' | 'hexagon';
+/** Explicit backend axis. Vulkan is separate from the upstream OpenCL/Metal
+ * GPU slot and fails its cell when no concrete Vulkan device is available. */
+export type Backend = 'cpu' | 'gpu' | 'hexagon' | 'vulkan';
 
 /** Closed enum of fingerprint-eligible knobs. Adding a knob is a
  * fingerprint-version bump (WHAT §4d.1 — fixed contract). */
@@ -92,6 +91,8 @@ interface BenchVariant {
    * absent (set to 1). Provide it from bench-config to honour the real
    * disk-space gate; the implementer can fetch it from HF's API if needed. */
   size?: number;
+  /** Optional exact fixture digest, checked before every cell's native init. */
+  sha256?: string;
 }
 
 interface BenchModelEntry {
@@ -104,6 +105,21 @@ export interface BenchConfig {
   models: BenchModelEntry[];
   backends: Backend[];
   bench?: {pp: number; tg: number; pl: number; nr: number};
+  /** Fail on missing preseeded models instead of starting network work. */
+  require_preseeded?: boolean;
+  /** Explicit fixed workload; absent retains the upstream runner defaults. */
+  context_params?: Partial<
+    Pick<BenchBaseParams, 'n_ctx' | 'n_batch' | 'n_ubatch' | 'n_threads'>
+  >;
+  /** Vulkan-only layer axis. CPU and other backends still run once per cell. */
+  vulkan_gpu_layers?: number[];
+  /** Optional public synthetic correctness fixture for precision experiments. */
+  sanity?: {
+    prompt: string;
+    expected: string;
+    max_tokens?: number;
+    min_prompt_tokens?: number;
+  };
   /** Sweep axes for per-cell context-init overrides. Optional/absent means
    * "no sweep" — the matrix produces one cell per (model, variant, backend)
    * with empty overrides and the reserved `app-default` fingerprint
@@ -132,6 +148,9 @@ interface BenchmarkRunRow {
   model_id: string;
   quant: string;
   requested_backend: Backend;
+  requested_gpu_layers?: number;
+  native_gpu_enabled?: boolean;
+  sanity_result?: SanityResult;
   effective_backend: EffectiveBackend;
   pp_avg: number | null;
   tg_avg: number | null;
@@ -163,6 +182,16 @@ interface BenchmarkRunRow {
   reason?: string;
   error?: string;
   timestamp: string;
+}
+
+interface SanityResult {
+  passed: boolean;
+  text: string;
+  expected: string;
+  /** Formatted input count from the model tokenizer, not a cache-reuse count. */
+  prompt_tokens: number;
+  generated_tokens: number | null;
+  wall_ms: number;
 }
 
 interface BenchmarkReport {
@@ -347,6 +376,8 @@ function backendSlot(
   backend: Backend,
   adrenoDevices: string[] | null,
   hexagonDevices: string[] | null,
+  vulkanDevices: string[] | null,
+  vulkanLayers: number,
 ): {devices: string[]; n_gpu_layers: number} {
   if (backend === 'cpu') {
     return {devices: ['CPU'], n_gpu_layers: 0};
@@ -354,7 +385,70 @@ function backendSlot(
   if (backend === 'gpu') {
     return {devices: adrenoDevices as string[], n_gpu_layers: 99};
   }
+  if (backend === 'vulkan') {
+    return {devices: vulkanDevices as string[], n_gpu_layers: vulkanLayers};
+  }
   return {devices: hexagonDevices as string[], n_gpu_layers: 99};
+}
+
+function validateWorkloadConfig(config: BenchConfig): void {
+  if (config.sanity !== undefined) {
+    const sanity = config.sanity;
+    if (
+      !sanity ||
+      typeof sanity !== 'object' ||
+      Array.isArray(sanity) ||
+      typeof sanity.prompt !== 'string' ||
+      !sanity.prompt.trim() ||
+      sanity.prompt.length > 4096 ||
+      typeof sanity.expected !== 'string' ||
+      !sanity.expected.trim() ||
+      sanity.expected.length > 64 ||
+      (sanity.max_tokens !== undefined &&
+        (!Number.isSafeInteger(sanity.max_tokens) ||
+          sanity.max_tokens <= 0 ||
+          sanity.max_tokens > 64)) ||
+      (sanity.min_prompt_tokens !== undefined &&
+        (!Number.isSafeInteger(sanity.min_prompt_tokens) ||
+          sanity.min_prompt_tokens < 0 ||
+          sanity.min_prompt_tokens > 4096))
+    ) {
+      throw new Error('invalid-sanity-config');
+    }
+  }
+  if (
+    config.require_preseeded !== undefined &&
+    typeof config.require_preseeded !== 'boolean'
+  ) {
+    throw new Error('invalid-require-preseeded');
+  }
+  if (config.context_params !== undefined) {
+    const params = config.context_params;
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new Error('invalid-context-params');
+    }
+    for (const [key, value] of Object.entries(params)) {
+      if (
+        !['n_ctx', 'n_batch', 'n_ubatch', 'n_threads'].includes(key) ||
+        !Number.isSafeInteger(value) ||
+        (value as number) <= 0
+      ) {
+        throw new Error(`invalid-context-param:${key}`);
+      }
+    }
+  }
+  if (
+    config.vulkan_gpu_layers !== undefined &&
+    (!Array.isArray(config.vulkan_gpu_layers) ||
+      config.vulkan_gpu_layers.length === 0 ||
+      config.vulkan_gpu_layers.some(
+        value => !Number.isSafeInteger(value) || (value !== -2 && value <= 0),
+      ) ||
+      new Set(config.vulkan_gpu_layers).size !==
+        config.vulkan_gpu_layers.length)
+  ) {
+    throw new Error('invalid-vulkan-gpu-layers');
+  }
 }
 
 /**
@@ -467,7 +561,7 @@ export function buildFailureFingerprint(
  * Side effects:
  *   - Updates the screen's status string at every transition.
  *   - Writes the report JSON file after every cell (append-as-you-go).
- *   - Calls modelStore.setDevices / initContext / context.bench / releaseContext.
+ *   - Owns benchmark mode and directly calls initLlama / ctx.bench / ctx.release.
  *
  * Per-cell error containment: a throw in cell N is captured into the row,
  * status is set to error:<msg>, but the loop continues to cell N+1.
@@ -477,6 +571,7 @@ export async function runMatrix(
   setStatus: (s: Status) => void,
   setLastCell: (c: {pp?: number; tg?: number; cells?: number}) => void,
 ): Promise<void> {
+  validateWorkloadConfig(config);
   const bench = config.bench ?? DEFAULT_BENCH;
   // Resolve inter-cell settle once per matrix. Validates: must be a finite
   // non-negative number; anything else falls back to the default rather
@@ -501,6 +596,7 @@ export async function runMatrix(
   const benchBase: BenchBaseParams = {
     ...DEFAULT_BENCH_BASE_PARAMS,
     n_threads: recommendedThreads,
+    ...config.context_params,
   };
 
   // Matrix-level fingerprint snapshot (WHAT 4c.1). Derived from the
@@ -516,6 +612,18 @@ export async function runMatrix(
   // is returned (e.g. supportsOpenCL=false device); same shape for hexagon.
   let adrenoDevices: string[] | null = null;
   let hexagonDevices: string[] | null = null;
+  let vulkanDevices: string[] | null = null;
+  if (config.backends.includes('vulkan')) {
+    // getDeviceOptions' GPU slot is OpenCL/Metal. Use exact Vulkan devices,
+    // never allow an unrelated backend to satisfy this experiment.
+    const devices = await getBackendDevicesInfo().catch(() => []);
+    const device = devices.find(
+      item =>
+        item.backend?.toLowerCase() === 'vulkan' &&
+        /^Vulkan\d+$/.test(item.deviceName),
+    );
+    vulkanDevices = device ? [device.deviceName] : null;
+  }
   const wantsGpu = config.backends.includes('gpu');
   const wantsHexagon = config.backends.includes('hexagon');
   if (wantsGpu || wantsHexagon) {
@@ -547,12 +655,23 @@ export async function runMatrix(
     variant: BenchVariant;
     backend: Backend;
     overrides: SettingsOverrides;
+    vulkanLayers: number;
   }> = [];
   for (const m of config.models) {
     for (const v of m.quants) {
       for (const b of config.backends) {
         for (const overrides of overridesList) {
-          cells.push({model: m, variant: v, backend: b, overrides});
+          for (const layers of b === 'vulkan'
+            ? (config.vulkan_gpu_layers ?? [-2])
+            : [0]) {
+            cells.push({
+              model: m,
+              variant: v,
+              backend: b,
+              overrides,
+              vulkanLayers: layers,
+            });
+          }
         }
       }
     }
@@ -609,7 +728,7 @@ export async function runMatrix(
     shellWritten = true;
 
     for (let i = 0; i < cells.length; i++) {
-      const {model, variant, backend, overrides} = cells[i];
+      const {model, variant, backend, overrides, vulkanLayers} = cells[i];
       const tStart = Date.now();
       // Status `<tag>` extension (WHAT §3, §8 D9): when overrides are
       // non-empty, append a short `key=value;...` summary so the WDIO
@@ -627,16 +746,26 @@ export async function runMatrix(
               .map(([k, v]) => `${k}=${String(v)}`)
               .join(';')
               .slice(0, 60);
-      const tag = `${i + 1}/${cells.length}:${model.id}/${variant.quant}/${backend}${tagSuffix}`;
+      const layerSuffix = backend === 'vulkan' ? `/layers=${vulkanLayers}` : '';
+      // Existing compare tooling groups by backend + fingerprint. Keep layer
+      // cells distinct even when every ordinary settings-axis value is equal.
+      const layerFingerprint =
+        backend === 'vulkan' ? `;n_gpu_layers=${vulkanLayers}` : '';
+      const tag = `${i + 1}/${cells.length}:${model.id}/${variant.quant}/${backend}${layerSuffix}${tagSuffix}`;
       setStatus(`running:${tag}`);
 
       const rowBase: Pick<
         BenchmarkRunRow,
-        'model_id' | 'quant' | 'requested_backend' | 'timestamp'
+        | 'model_id'
+        | 'quant'
+        | 'requested_backend'
+        | 'requested_gpu_layers'
+        | 'timestamp'
       > = {
         model_id: model.id,
         quant: variant.quant,
         requested_backend: backend,
+        ...(backend === 'vulkan' ? {requested_gpu_layers: vulkanLayers} : {}),
         timestamp: new Date().toISOString(),
       };
 
@@ -658,8 +787,12 @@ export async function runMatrix(
       // helpers in the catch block.
       let postInitSnapshot: Record<string, unknown> | null = null;
       let effectiveInitParams: Record<string, unknown> = {};
+      let sanityResult: SanityResult | undefined;
 
       try {
+        if (backend === 'vulkan' && !vulkanDevices) {
+          throw new Error('Vulkan device not available');
+        }
         // 1. GPU pre-check: cell fails fast if backend=gpu but no GPU option.
         if (backend === 'gpu' && !adrenoDevices) {
           const row: BenchmarkRunRow = {
@@ -718,6 +851,9 @@ export async function runMatrix(
           (mm: Model) => mm.filename === variant.filename && mm.isDownloaded,
         );
         if (!resolvedModel) {
+          if (config.require_preseeded) {
+            throw new Error(`preseeded-model-missing:${variant.filename}`);
+          }
           report.preseeded = false;
           setStatus(`downloading:${variant.filename}`);
           // Strategy: rely on the existing app download path. The screen
@@ -799,7 +935,24 @@ export async function runMatrix(
         //    the dict we hand to `initLlama`. This is the single source of
         //    truth for `init_settings` AND `effective_init_params`.
         const filePath = await modelStore.getModelFullPath(resolvedModel);
-        const slot = backendSlot(backend, adrenoDevices, hexagonDevices);
+        if (variant.sha256 !== undefined) {
+          if (!/^[a-f\d]{64}$/i.test(variant.sha256)) {
+            throw new Error('invalid-model-sha256');
+          }
+          if (
+            (await RNFS.hash(filePath, 'sha256')).toLowerCase() !==
+            variant.sha256.toLowerCase()
+          ) {
+            throw new Error('model-sha256-mismatch');
+          }
+        }
+        const slot = backendSlot(
+          backend,
+          adrenoDevices,
+          hexagonDevices,
+          vulkanDevices,
+          vulkanLayers,
+        );
         const cellParams = composeCellParams({
           filePath,
           base: benchBase,
@@ -852,6 +1005,17 @@ export async function runMatrix(
         if (!requestSatisfiedBy(backend, okBackend)) {
           throw new Error(`backend-mismatch:${backend}:${okBackend}`);
         }
+        if (
+          backend === 'vulkan' &&
+          (okSignals.total_layers === null ||
+            okSignals.total_layers <= 0 ||
+            okSignals.offloaded_layers !==
+              (vulkanLayers === -2
+                ? okSignals.total_layers
+                : Math.min(vulkanLayers, okSignals.total_layers)))
+        ) {
+          throw new Error('vulkan-layer-mismatch');
+        }
 
         // 7. Peak memory tracking.
         let peakMemory: {
@@ -887,10 +1051,62 @@ export async function runMatrix(
         // as 'failed' with an explanatory error string. Without this, the
         // success-row builder below would write status:'ok' pp_avg:null which
         // makes regressions invisible to the compare script.
-        if (speedPp == null || speedTg == null) {
+        if (
+          speedPp == null ||
+          speedTg == null ||
+          !Number.isFinite(speedPp) ||
+          !Number.isFinite(speedTg) ||
+          speedPp <= 0 ||
+          speedTg <= 0
+        ) {
           throw new Error(
             `bench returned null metric(s): speedPp=${speedPp}, speedTg=${speedTg}`,
           );
+        }
+
+        if (config.sanity) {
+          const sanityStart = Date.now();
+          const messages = [
+            {role: 'user' as const, content: config.sanity.prompt},
+          ];
+          const formatted = await ctx.getFormattedChat(messages, undefined, {
+            jinja: true,
+          });
+          const tokenized = await ctx.tokenize(formatted.prompt);
+          const maximum = config.sanity.max_tokens ?? 16;
+          if (
+            tokenized.tokens.length === 0 ||
+            tokenized.tokens.length < (config.sanity.min_prompt_tokens ?? 0) ||
+            tokenized.tokens.length + maximum > (cellParams.n_ctx ?? 2048)
+          ) {
+            throw new Error('sanity-prompt-token-budget');
+          }
+          const answer = await ctx.completion({
+            messages,
+            jinja: true,
+            n_predict: maximum,
+            temperature: 0,
+            seed: 42,
+          });
+          const text = typeof answer.text === 'string' ? answer.text : '';
+          const count = answer.tokens_predicted;
+          sanityResult = {
+            passed: false,
+            text: text.slice(0, 500),
+            expected: config.sanity.expected.trim(),
+            prompt_tokens: tokenized.tokens.length,
+            generated_tokens: Number.isSafeInteger(count) ? count : null,
+            wall_ms: Date.now() - sanityStart,
+          };
+          if (
+            !Number.isSafeInteger(count) ||
+            count <= 0 ||
+            count > maximum ||
+            text.trim().replace(/[.!]$/, '').trim() !== sanityResult.expected
+          ) {
+            throw new Error('sanity-output-mismatch');
+          }
+          sanityResult.passed = true;
         }
 
         const wall = Date.now() - tStart;
@@ -899,6 +1115,10 @@ export async function runMatrix(
           : null;
         const row: BenchmarkRunRow = {
           ...rowBase,
+          ...(typeof ctx.gpu === 'boolean'
+            ? {native_gpu_enabled: ctx.gpu}
+            : {}),
+          ...(sanityResult ? {sanity_result: sanityResult} : {}),
           effective_backend: okBackend,
           pp_avg: speedPp,
           tg_avg: speedTg,
@@ -912,11 +1132,12 @@ export async function runMatrix(
           init_settings: initSettings,
           effective_init_params: effectiveInitParams,
           settings_overrides: overrides,
-          settings_fingerprint: buildSuccessFingerprint(
-            initSettings,
-            hadAxesInConfig,
-            Object.keys(overrides).length === 0,
-          ),
+          settings_fingerprint:
+            buildSuccessFingerprint(
+              initSettings,
+              hadAxesInConfig,
+              Object.keys(overrides).length === 0,
+            ) + layerFingerprint,
           status: 'ok',
         };
         report.runs.push(row);
@@ -953,6 +1174,10 @@ export async function runMatrix(
               );
         const row: BenchmarkRunRow = {
           ...rowBase,
+          ...(typeof ctx?.gpu === 'boolean'
+            ? {native_gpu_enabled: ctx.gpu}
+            : {}),
+          ...(sanityResult ? {sanity_result: sanityResult} : {}),
           effective_backend: deriveEffectiveBackend(partialSignals),
           pp_avg: null,
           tg_avg: null,
@@ -965,7 +1190,7 @@ export async function runMatrix(
           // captured at step 4b. `{}` if the cell threw before 4b ran.
           effective_init_params: effectiveInitParams,
           settings_overrides: overrides,
-          settings_fingerprint: fingerprint,
+          settings_fingerprint: fingerprint + layerFingerprint,
           status: 'failed',
           error: long,
         };
@@ -983,6 +1208,7 @@ export async function runMatrix(
         setStatus(`cell-failed:${i + 1}/${cells.length}:${short}`);
         // continue to the next cell — per-cell error containment.
       } finally {
+        let vulkanReleaseError: Error | undefined;
         // Sole release site for the runner-owned context. If `initLlama`
         // threw, `ctx` stays null and we skip release. If anything between
         // `initLlama` and the success-row throws, the local `ctx` is the
@@ -1011,6 +1237,9 @@ export async function runMatrix(
             console.log(
               `[BENCH] cell ${tag}: release threw after ${Date.now() - releaseStart}ms: ${String(e)}`,
             );
+            if (backend === 'vulkan') {
+              vulkanReleaseError = new Error('vulkan-context-release-failed');
+            }
           }
           // Cells release model weights/KV/compute through the native
           // allocator, which on Android may retain freed pages in its
@@ -1018,22 +1247,25 @@ export async function runMatrix(
           // purge between cells, RSS climbs across the matrix and the
           // process can be reaped before later cells finish. The rss
           // before/after fields make the effect observable in reports.
-          try {
-            const purgeStart = Date.now();
-            const purgeResult = await NativeHardwareInfo.purgeNativeAllocator();
-            const reclaimedKb =
-              purgeResult.rss_kb_before - purgeResult.rss_kb_after;
-            console.log(
-              `[BENCH] cell ${tag}: purge purged=${purgeResult.purged} ` +
-                `rss_before_kb=${purgeResult.rss_kb_before} ` +
-                `rss_after_kb=${purgeResult.rss_kb_after} ` +
-                `reclaimed_kb=${reclaimedKb} ` +
-                `wall_ms=${Date.now() - purgeStart}`,
-            );
-          } catch (e) {
-            // Non-fatal — we'd rather continue the matrix than abort
-            // because a memory hint failed.
-            console.log(`[BENCH] cell ${tag}: purge threw: ${String(e)}`);
+          if (!vulkanReleaseError) {
+            try {
+              const purgeStart = Date.now();
+              const purgeResult =
+                await NativeHardwareInfo.purgeNativeAllocator();
+              const reclaimedKb =
+                purgeResult.rss_kb_before - purgeResult.rss_kb_after;
+              console.log(
+                `[BENCH] cell ${tag}: purge purged=${purgeResult.purged} ` +
+                  `rss_before_kb=${purgeResult.rss_kb_before} ` +
+                  `rss_after_kb=${purgeResult.rss_kb_after} ` +
+                  `reclaimed_kb=${reclaimedKb} ` +
+                  `wall_ms=${Date.now() - purgeStart}`,
+              );
+            } catch (e) {
+              // Non-fatal — we'd rather continue the matrix than abort
+              // because a memory hint failed.
+              console.log(`[BENCH] cell ${tag}: purge threw: ${String(e)}`);
+            }
           }
           // Inter-cell settle. Two purposes:
           //   1. `ctx.release()` resolves once ~llama_rn_context() returns,
@@ -1048,11 +1280,17 @@ export async function runMatrix(
           //      to 15-60s when the device is throttling mid-cell.
           // Skipped when ctx is null (cell failed before init) since there
           // is nothing to settle.
-          await new Promise(resolve => setTimeout(resolve, interCellSettleMs));
+          if (!vulkanReleaseError) {
+            await new Promise(resolve =>
+              setTimeout(resolve, interCellSettleMs),
+            );
+          }
         }
         // Sole listener-detach site. Idempotent: no-op when null.
         logSub?.remove();
         logSub = null;
+        // Do not allocate the next GPU context after an uncertain release.
+        if (vulkanReleaseError) throw vulkanReleaseError;
       }
     }
 

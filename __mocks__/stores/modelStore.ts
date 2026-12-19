@@ -1,4 +1,4 @@
-import {computed, makeAutoObservable, observable} from 'mobx';
+import {computed, makeAutoObservable, observable, runInAction} from 'mobx';
 
 import {modelsList} from '../../jest/fixtures/models';
 
@@ -22,6 +22,7 @@ import {
   stateCacheBudgetMb,
 } from '../../src/utils/memoryEstimator';
 import type {Tier} from '../../src/services/deviceRules/types';
+import type {ExperimentalVulkanSelection} from '../../src/utils/vulkanModelInit';
 import {
   draftCacheDefaults,
   effectiveDraftModeOf,
@@ -36,6 +37,9 @@ import type {
 class MockModelStore {
   models = modelsList;
   contextInitParams: ContextInitParams = createDefaultContextInitParams();
+  experimentalVulkanSelection: ExperimentalVulkanSelection | undefined =
+    undefined;
+  lastVulkanFallbackReason: string | null = null;
   deviceTier: Tier | null = null;
   max_threads = 4;
   MIN_CONTEXT_SIZE = 200;
@@ -64,6 +68,7 @@ class MockModelStore {
   updateUseAutoRelease: jest.Mock;
   setNoGpuDevices: jest.Mock;
   setDevices: jest.Mock;
+  setExperimentalVulkanSelection: jest.Mock;
   setFlashAttnType: jest.Mock;
   setNGPULayers: jest.Mock;
   resetModels: jest.Mock;
@@ -111,9 +116,13 @@ class MockModelStore {
   acquireGeneration: jest.Mock;
   tryAcquireGeneration: jest.Mock;
   abortActiveGeneration: jest.Mock;
+  reportExternalDecodeError: jest.Mock;
   // A real slot, so lease ordering behaves as in the store.
   generationSlot = new GenerationSlot();
   benchmarkActive: boolean = false;
+  get isExperimentalVulkanContextStale(): boolean {
+    return false;
+  }
   isContextLoading: boolean = false;
   loadingModel: Model | undefined;
   appState: AppStateStatus = 'active';
@@ -127,6 +136,7 @@ class MockModelStore {
       addLocalModel: false,
       removeModelByFullPath: false,
       setNContext: false,
+      setExperimentalVulkanSelection: false,
       updateUseAutoRelease: false,
 
       setNGPULayers: false,
@@ -174,8 +184,10 @@ class MockModelStore {
       acquireGeneration: false,
       tryAcquireGeneration: false,
       abortActiveGeneration: false,
+      reportExternalDecodeError: false,
       generationSlot: false,
       isGenerationBusy: false,
+      isExperimentalVulkanContextStale: false,
       contextId: computed,
       memoryEstimateSettings: computed,
       lastUsedModel: computed,
@@ -197,6 +209,16 @@ class MockModelStore {
     this.updateUseAutoRelease = jest.fn();
     this.setNoGpuDevices = jest.fn();
     this.setDevices = jest.fn();
+    this.setExperimentalVulkanSelection = jest
+      .fn()
+      .mockImplementation(
+        (selection: ExperimentalVulkanSelection | undefined) => {
+          runInAction(() => {
+            this.experimentalVulkanSelection = selection;
+            this.lastVulkanFallbackReason = null;
+          });
+        },
+      );
     this.setFlashAttnType = jest.fn();
     this.setNGPULayers = jest.fn();
     this.resetModels = jest.fn();
@@ -269,6 +291,7 @@ class MockModelStore {
     this.abortActiveGeneration = jest.fn(() => {
       this.generationSlot.abortActive();
     });
+    this.reportExternalDecodeError = jest.fn();
     this.exitBenchmarkMode = jest.fn();
     this.recordReasoningObserved = jest.fn();
     // Mirror the real writer so tests exercise the live override → resolver →

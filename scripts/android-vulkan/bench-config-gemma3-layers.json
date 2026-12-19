@@ -1,0 +1,27 @@
+{
+  "models": [
+    {
+      "id": "gemma3-4b",
+      "hfModelId": "unsloth/gemma-3-4b-it-GGUF",
+      "quants": [
+        {
+          "quant": "Q4_K_M",
+          "filename": "PocketPal-Gemma3-4B-Q4_K_M-882e8d2d.gguf",
+          "sha256": "882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863"
+        }
+      ]
+    }
+  ],
+  "backends": ["cpu", "vulkan"],
+  "require_preseeded": true,
+  "context_params": {
+    "n_ctx": 4096,
+    "n_batch": 256,
+    "n_ubatch": 128,
+    "n_threads": 8
+  },
+  "vulkan_gpu_layers": [8, 16, 24, 32, -2],
+  "settings_axes": [{"name": "flash_attn_type", "values": ["off"]}],
+  "bench": {"pp": 128, "tg": 32, "pl": 1, "nr": 3},
+  "inter_cell_settle_ms": 30000
+}

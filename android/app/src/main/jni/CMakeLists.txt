@@ -28,3 +28,11 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/hardware_info.cpp)
 
 find_library(log-lib log)
 target_link_libraries(${CMAKE_PROJECT_NAME} ${log-lib})
+
+option(POCKETPAL_VULKAN_DIAGNOSTICS "Experimental Android Vulkan capability query" OFF)
+if (POCKETPAL_VULKAN_DIAGNOSTICS)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/vulkan_capabilities.cpp)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE POCKETPAL_VULKAN_DIAGNOSTICS)
+    find_library(dl-lib dl)
+    target_link_libraries(${CMAKE_PROJECT_NAME} ${dl-lib})
+endif()
